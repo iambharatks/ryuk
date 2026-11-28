@@ -7,7 +7,7 @@ import PAGE from "./page.html";
 import { addGoal, addPin, deleteGoal, deletePin, orderPins, editGoal, editPin, listGoals, listPins } from "./workspace";
 import { type BotRPC, addLibrary, addTask, deleteLibrary, deleteTask, editEntry, editLibrary, editTask, getPage, libraryProgress, serveFile, upload } from "./extra";
 import { type AuthEnv, type Who, crossSite, privateRoute, publicRoute, sessionFrom } from "./auth";
-import { addRule, addTxn, coinData, deleteRule, deleteTxn, editTxn, exportTxns, reclassify, setBudget } from "./coin";
+import { addRule, addTxn, coinData, deleteAttempt, deleteRule, deleteTxn, editTxn, exportTxns, reclassify, setBudget } from "./coin";
 
 export interface Env extends AuthEnv {
   DB: D1Database;
@@ -190,6 +190,7 @@ export default {
     if (url.pathname === "/api/coin/txn" && req.method === "POST") return addTxn(env, await req.json());
     if (url.pathname === "/api/coin/txn" && req.method === "PATCH") return editTxn(env, await req.json());
     if (url.pathname === "/api/coin/txn" && req.method === "DELETE") return deleteTxn(env, await req.json());
+    if (url.pathname === "/api/coin/attempt" && req.method === "DELETE") return deleteAttempt(env, await req.json());
     if (url.pathname === "/api/coin/rules" && req.method === "POST") return addRule(env, await req.json());
     if (url.pathname === "/api/coin/rules" && req.method === "DELETE") return deleteRule(env, await req.json());
     if (url.pathname === "/api/coin/budgets" && req.method === "PUT") return setBudget(env, await req.json());

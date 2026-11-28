@@ -220,6 +220,21 @@ CREATE TABLE IF NOT EXISTS finance_log (
 CREATE INDEX IF NOT EXISTS idx_finance_date ON finance_log(date);
 CREATE INDEX IF NOT EXISTS idx_finance_category ON finance_log(category);
 
+-- Credit card attempted purchases (OTP SMS only — not confirmed/final payments, kept separate from finance_log).
+CREATE TABLE IF NOT EXISTS card_attempts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  date        TEXT NOT NULL,               -- YYYY-MM-DD (IST, when received)
+  time        TEXT,                        -- HH:MM (IST)
+  amount      REAL NOT NULL,
+  currency    TEXT NOT NULL DEFAULT 'INR', -- INR | USD | ...
+  card_last4  TEXT NOT NULL,               -- last 4 digits only
+  merchant    TEXT,
+  source      TEXT DEFAULT 'sms',
+  sms_hash    TEXT UNIQUE,
+  created_at  TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_card_attempts_date ON card_attempts(date);
+
 -- "Always file merchant X as Y": substring of the merchant, case-insensitive. Applied at ingest and on re-classify.
 CREATE TABLE IF NOT EXISTS finance_rules (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -10,7 +10,7 @@
  * Only the parsed fields are stored; the SMS text is not. Nothing financial is logged.
  * Authenticated, valid requests always get 200 {ok, status} so the Shortcut never shows an error.
  */
-import { parseBankSMS } from "./finance";
+import { parseBankSMS, parseCardAttempt } from "./finance";
 import { classify, type Rule } from "./classify";
 
 export interface IngestEnv {
@@ -65,13 +65,25 @@ export async function handleFinance(req: Request, env: IngestEnv): Promise<Respo
   if (!text) return json({ error: "empty text" }, 400);
 
   const parsed = parseBankSMS(text);
-  if (!parsed) return json({ ok: true, status: "ignored" });
+  const attempt = parsed ? null : parseCardAttempt(text);
+  if (!parsed && !attempt) return json({ ok: true, status: "ignored" });
 
   const hash = await smsHash(text, env.INGEST_KEY);
-  if (await env.DB.prepare(`SELECT 1 FROM finance_log WHERE sms_hash = ?`).bind(hash).first()) return json({ ok: true, status: "duplicate" });
-
   const atMs = at && !Number.isNaN(Date.parse(at)) ? Date.parse(at) : Date.now();
   const { date, time } = istDateTime(atMs);
+
+  if (attempt) {
+    if (await env.DB.prepare(`SELECT 1 FROM card_attempts WHERE sms_hash = ?`).bind(hash).first()) return json({ ok: true, status: "duplicate" });
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO card_attempts (date, time, amount, currency, card_last4, merchant, source, sms_hash)
+       VALUES (?,?,?,?,?,?, 'sms', ?)`,
+    ).bind(date, time, attempt.amount, attempt.currency, attempt.card_last4, attempt.merchant || null, hash).run();
+    return json({ ok: true, status: "recorded_attempt", amount: attempt.amount, currency: attempt.currency, merchant: attempt.merchant });
+  }
+
+  if (!parsed) return json({ ok: true, status: "ignored" });
+
+  if (await env.DB.prepare(`SELECT 1 FROM finance_log WHERE sms_hash = ?`).bind(hash).first()) return json({ ok: true, status: "duplicate" });
   // file it (your rules first, then the built-in keyword lists) — plain code, nothing leaves the Worker
   let filed = null as ReturnType<typeof classify>;
   try {

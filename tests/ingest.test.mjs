@@ -2,48 +2,34 @@
 // Runs the real bot Worker on a fake D1 (node:sqlite) with fetch stubbed (Gemini + Telegram).
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-const { parseBankSMS } = await import("../.wrangler/finance-test.mjs");
+const { parseBankSMS, parseCardAttempt } = await import("../.wrangler/finance-test.mjs");
 const bot = (await import("../.wrangler/bot-test.mjs")).default;
 
 let fail = 0;
 const ok = (n, c, extra = "") => { console.log((c ? "ok  " : "FAIL") + " " + n + (c ? "" : "  " + extra)); if (!c) fail++; };
 const eq = (n, got, want) => ok(n, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
 
-// ---------------- 1. parser ----------------
+// ---------------- 1. parser (ICICI-only: acct debit + CC OTP attempts) ----------------
 const P = (s) => parseBankSMS(s);
+const C = (s) => parseCardAttempt(s);
 const pick = (t, keys) => t && Object.fromEntries(keys.map((k) => [k, t[k]]));
 const K = ["type", "amount", "account_last4", "merchant", "channel"];
 
-eq("1 HDFC debit", pick(P("Rs.500.00 debited from a/c **1234 on 14-MAY at SWIGGY"), [...K, "date_in_sms"]),
-  { type: "debit", amount: 500, account_last4: "1234", merchant: "SWIGGY", channel: "bank", date_in_sms: "14-MAY" });
-eq("2 HDFC credit", pick(P("Rs.50000 credited to a/c **1234 by NEFT"), K),
-  { type: "credit", amount: 50000, account_last4: "1234", merchant: "NEFT", channel: "bank" });
-eq("3 UPI debit", pick(P("Rs.250 paid from a/c **5678 to merchant@upi"), K),
-  { type: "debit", amount: 250, account_last4: "5678", merchant: "merchant@upi", channel: "upi" });
-eq("4 UPI credit without an account -> not a transaction", P("You have received Rs.500 from name@bank"), null);
-eq("4b UPI credit with an account", pick(P("You have received Rs.500 in a/c XX9012 from name@bank"), K),
-  { type: "credit", amount: 500, account_last4: "9012", merchant: "name@bank", channel: "upi" });
-eq("5 card txn", pick(P("Card **1234 used for Rs.800 at AMAZON on 25-Nov"), [...K, "date_in_sms"]),
-  { type: "debit", amount: 800, account_last4: "1234", merchant: "AMAZON", channel: "card", date_in_sms: "25-Nov" });
-eq("6 auto-debit", pick(P("Rs.5000 auto-debited from a/c **1234 towards EMI"), K),
-  { type: "debit", amount: 5000, account_last4: "1234", merchant: "EMI", channel: "auto_debit" });
-eq("7 refund", pick(P("Rs.200 reversed to a/c **1234"), K),
-  { type: "refund", amount: 200, account_last4: "1234", merchant: "", channel: "bank" });
-eq("8 Indian grouping", pick(P("INR 1,00,500.50 debited from a/c XX1234"), ["amount", "account_last4"]), { amount: 100500.5, account_last4: "1234" });
-eq("9 rupee symbol", pick(P("₹2,500 debited from a/c **5678 at BigBasket"), ["amount", "merchant"]), { amount: 2500, merchant: "BigBasket" });
-eq("10 OTP -> null", P("123456 is your OTP for a txn of Rs.500 on a/c XX1234. Do not share."), null);
-eq("11 PIN -> null", P("Your ATM PIN for card XX1234 was changed. Rs.0 charged."), null);
-eq("12 no amount -> null", P("Your a/c XX1234 was debited today"), null);
-eq("13 balance", pick(P("Rs.300 debited from a/c **1234 at CAFE. Avl bal Rs.12,540"), ["amount", "balance", "merchant"]),
-  { amount: 300, balance: 12540, merchant: "CAFE" });
-eq("14 VPA merchant", pick(P("Rs.120 sent from a/c XX4444 to grocery@paytm UPI Ref 412345678901"), ["merchant", "channel"]),
-  { merchant: "grocery@paytm", channel: "upi" });
-eq("15 SBI format", pick(P("debited by Rs.1500 from a/c XX4321 for UPI txn"), ["type", "amount", "account_last4", "channel"]),
-  { type: "debit", amount: 1500, account_last4: "4321", channel: "upi" });
-eq("shopping is not a PIN", P("Rs.999 spent on card XX7777 at SHOPPING MALL")?.merchant, "SHOPPING MALL");
-eq("'credit card' is not a credit", P("Rs.450 spent on HDFC Bank Credit Card XX1111 at ZOMATO")?.type, "debit");
-eq("6-digit tail keeps last 4 only", P("Rs.75 debited from a/c XX123456 at TEA")?.account_last4, "3456");
-eq("long digit run never kept in merchant", /\d{6,}/.test(P("Rs.75 paid from a/c XX1234 to 9876543210@ybl")?.merchant ?? ""), false);
+eq("1 ICICI Acct debit (UPI)", pick(P("ICICI Bank Acct XX123 debited for Rs 150.00 on 28-Nov-26; HUNGRY TUMMY credited. UPI:123456789012. Call 18002662 for dispute. SMS BLOCK 123 to 9000000000"), [...K, "date_in_sms"]),
+  { type: "debit", amount: 150, account_last4: "123", merchant: "HUNGRY TUMMY", channel: "upi", date_in_sms: "28-Nov-26" });
+eq("2 ICICI Acct debit (non-UPI + dot in merchant)", pick(P("ICICI Bank Acct XX123 debited for Rs 1,250.50 on 28-Nov-26; AMAZON.IN credited. Call 18002662 for dispute."), [...K, "date_in_sms"]),
+  { type: "debit", amount: 1250.5, account_last4: "123", merchant: "AMAZON.IN", channel: "bank", date_in_sms: "28-Nov-26" });
+eq("3 ICICI Acct debit -> parseCardAttempt is null", C("ICICI Bank Acct XX123 debited for Rs 150.00 on 28-Nov-26; HUNGRY TUMMY credited. UPI:123456789012."), null);
+eq("4 ICICI CC OTP (INR) -> parseBankSMS is null", P("123456 is One-Time Password for INR 23999.01 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000. OTPs are SECRET. DO NOT disclose"), null);
+eq("5 ICICI CC OTP (INR)", C("123456 is One-Time Password for INR 23999.01 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000. OTPs are SECRET. DO NOT disclose"),
+  { amount: 23999.01, currency: "INR", card_last4: "7000", merchant: "ANTHROPIC" });
+eq("6 ICICI CC OTP (USD)", C("123456 is One-Time Password for USD 236.00 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000. OTPs are SECRET. DO NOT disclose"),
+  { amount: 236, currency: "USD", card_last4: "7000", merchant: "ANTHROPIC" });
+eq("7 ICICI Debit Card OTP ignored by both", [P("123456 is One-Time Password for INR 300.00 transaction towards GOOGLEPLAY using ICICI Bank Debit Card XX0157. OTPs are SECRET."), C("123456 is One-Time Password for INR 300.00 transaction towards GOOGLEPLAY using ICICI Bank Debit Card XX0157. OTPs are SECRET.")], [null, null]);
+eq("8 other bank formats ignored for now", [P("Rs.500.00 debited from a/c **1234 on 14-MAY at SWIGGY"), P("debited by Rs.1500 from a/c XX4321 for UPI txn")], [null, null]);
+eq("9 non-ICICI OTP ignored", [P("123456 is your OTP for Rs.500 on a/c XX1234"), C("123456 is your OTP for Rs.500 on a/c XX1234")], [null, null]);
+eq("10 6-digit tail keeps last 4 only", P("ICICI Bank Acct XX123456 debited for Rs 75 on 28-Nov-26; TEA STALL credited.")?.account_last4, "3456");
+eq("11 long digit run never kept in merchant", /\d{6,}/.test(P("ICICI Bank Acct XX123 debited for Rs 75 on 28-Nov-26; 9876543210@ybl credited.")?.merchant ?? ""), false);
 
 // ---------------- 2. endpoints ----------------
 const sq = new DatabaseSync(":memory:");
@@ -75,12 +61,12 @@ const post = async (path, key, body, type = "application/json") => {
 };
 
 // finance
-const SMS = "Rs.500.00 debited from a/c **1234 on 14-MAY at SWIGGY. Avl bal Rs.9,500.00";
+const SMS = "ICICI Bank Acct XX123 debited for Rs 500.00 on 28-Nov-26; SWIGGY credited. UPI:123456789012. Call 18002662 for dispute.";
 let r = await post("/ingest/finance", "ik", { text: SMS, source: "sms" });
 eq("finance: recorded", [r.status, r.body.ok, r.body.status, r.body.type, r.body.amount, r.body.merchant], [200, true, "recorded", "debit", 500, "SWIGGY"]);
 const row = q("SELECT * FROM finance_log")[0];
-eq("finance: parsed fields stored", [row.type, row.amount, row.account_last4, row.merchant, row.balance, row.channel], ["debit", 500, "1234", "SWIGGY", 9500, "bank"]);
-ok("finance: SMS text not stored anywhere", !JSON.stringify(q("SELECT * FROM finance_log")).includes("debited from"));
+eq("finance: parsed fields stored", [row.type, row.amount, row.account_last4, row.merchant, row.balance, row.channel], ["debit", 500, "123", "SWIGGY", null, "upi"]);
+ok("finance: SMS text not stored anywhere", !JSON.stringify(q("SELECT * FROM finance_log")).includes("debited for"));
 eq("finance: Telegram ping has no details", telegram.at(-1), "💰 Finance entry logged");
 r = await post("/ingest/finance", "ik", { text: SMS });
 eq("finance: same SMS twice -> duplicate", [r.body.status, q("SELECT COUNT(*) n FROM finance_log")[0].n], ["duplicate", 1]);
@@ -89,19 +75,31 @@ eq("finance: /ingest with text/plain works", r.body.status, "recorded");
 r = await post("/ingest", "ik", { text: "Dinner was great, 2 roti and dal", source: "note" });
 eq("finance: non-bank text on /ingest is ignored, never sent to Gemini", [r.body.status, gemini], ["ignored", 0]);
 r = await post("/ingest/finance", "ik", { text: "123456 is your OTP for Rs.500 on a/c XX1234" });
-eq("finance: OTP ignored and not stored", [r.body.status, q("SELECT COUNT(*) n FROM finance_log")[0].n], ["ignored", 2]);
+eq("finance: generic OTP ignored and not stored", [r.body.status, q("SELECT COUNT(*) n FROM finance_log")[0].n], ["ignored", 2]);
 eq("finance: wrong key -> 401", (await post("/ingest/finance", "nope", { text: SMS })).status, 401);
 eq("finance: no key -> 401", (await post("/ingest/finance", null, { text: SMS })).status, 401);
 eq("finance: empty text -> 400", (await post("/ingest/finance", "ik", { text: "  " })).status, 400);
-const xr = await bot.fetch(new Request("https://x/ingest/sms", { method: "POST", headers: { "X-Ryuk-Key": "ik", "content-type": "text/plain" }, body: "Rs.60 paid from a/c XX2222 to chai@ybl" }), env);
+const xr = await bot.fetch(new Request("https://x/ingest/sms", { method: "POST", headers: { "X-Ryuk-Key": "ik", "content-type": "text/plain" }, body: "ICICI Bank Acct XX222 debited for Rs 60 on 28-Nov-26; chai@ybl credited. UPI:123456789012." }), env);
 eq("finance: old /ingest/sms + X-Ryuk-Key still work", (await xr.json()).status, "recorded");
+
+// finance: ICICI credit card OTP attempts stored separately, never in finance_log
+const CC_OTP = "987654 is One-Time Password for INR 23999.01 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000. OTPs are SECRET. DO NOT disclose";
+const telBeforeAttempt = telegram.length;
+r = await post("/ingest/finance", "ik", { text: CC_OTP });
+eq("cc attempt: recorded separately", [r.status, r.body.ok, r.body.status, r.body.amount, r.body.currency, r.body.merchant], [200, true, "recorded_attempt", 23999.01, "INR", "ANTHROPIC"]);
+eq("cc attempt: not added to finance_log", q("SELECT COUNT(*) n FROM finance_log")[0].n, 3);
+const att = q("SELECT * FROM card_attempts");
+eq("cc attempt: stored in card_attempts without OTP/SMS", [att.length, att[0].amount, att[0].currency, att[0].card_last4, att[0].merchant, JSON.stringify(att).includes("987654")], [1, 23999.01, "INR", "7000", "ANTHROPIC", false]);
+eq("cc attempt: no Telegram alert for unconfirmed OTP", telegram.length - telBeforeAttempt, 0);
+r = await post("/ingest/finance", "ik", { text: CC_OTP });
+eq("cc attempt: same OTP twice -> duplicate", [r.body.status, q("SELECT COUNT(*) n FROM card_attempts")[0].n], ["duplicate", 1]);
 
 // finance: filed on arrival (built-in lists, then your rules), all in plain code
 eq("finance: SWIGGY filed as food automatically", q("SELECT category, invest_class, category_src FROM finance_log WHERE merchant = 'SWIGGY'")[0], { category: "food", invest_class: null, category_src: "auto" });
-r = await post("/ingest/finance", "ik", { text: "Rs.5000.00 debited from a/c **1234 on 05-DEC at NIPPON INDIA MF SIP." });
+r = await post("/ingest/finance", "ik", { text: "ICICI Bank Acct XX123 debited for Rs 5000.00 on 05-DEC-26; NIPPON INDIA MF SIP credited." });
 eq("finance: MF SIP filed as investment", [r.body.category, q("SELECT invest_class FROM finance_log WHERE merchant LIKE 'NIPPON%'")[0]?.invest_class], ["investment", "mutual_fund"]);
 sq.exec(`INSERT INTO finance_rules (pattern, category, invest_class) VALUES ('RAHULRENT', 'rent', NULL)`);
-r = await post("/ingest/finance", "ik", { text: "Rs.22000 paid from a/c XX2222 to rahulrent@ybl" });
+r = await post("/ingest/finance", "ik", { text: "ICICI Bank Acct XX222 debited for Rs 22000 on 05-DEC-26; rahulrent@ybl credited. UPI:123456789012." });
 eq("finance: your rule wins", [r.body.status, r.body.category, q("SELECT category_src FROM finance_log WHERE merchant LIKE 'rahulrent%'")[0]?.category_src], ["recorded", "rent", "rule"]);
 eq("finance: Gemini never called for SMS", gemini, 0);
 {

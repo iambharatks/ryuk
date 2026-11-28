@@ -16,6 +16,7 @@ import { json } from "./extra";
 type Env = { DB: D1Database };
 
 const COLS = "id, date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, category, invest_class, category_src, note, created_at";
+const ATTEMPT_COLS = "id, date, time, amount, currency, card_last4, merchant, source, created_at";
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TYPES = ["debit", "credit", "refund"];
 const CHANNELS = ["bank", "upi", "card", "auto_debit", "cash", "netbanking", "other"];
@@ -39,7 +40,7 @@ async function rules(env: Env): Promise<(Rule & { id: number; created_at: string
 export async function coinData(env: Env, url: URL) {
   const f = url.searchParams.get("from");
   const from = f && DAY_RE.test(f) ? f : daysAgo(400);
-  const [rows, rl, budgets, invest, first] = await env.DB.batch([
+  const core = [
     env.DB.prepare(`SELECT ${COLS} FROM finance_log WHERE date >= ? ORDER BY date DESC, time DESC, id DESC LIMIT 20000`).bind(from),
     env.DB.prepare(`SELECT * FROM finance_rules ORDER BY pattern`),
     env.DB.prepare(`SELECT category, monthly_limit FROM finance_budgets ORDER BY category`),
@@ -47,9 +48,19 @@ export async function coinData(env: Env, url: URL) {
     env.DB.prepare(`SELECT invest_class, SUM(CASE WHEN type = 'debit' THEN amount ELSE -amount END) AS net, COUNT(*) AS n
                     FROM finance_log WHERE category = 'investment' GROUP BY invest_class`),
     env.DB.prepare(`SELECT MIN(date) AS first FROM finance_log`),
-  ]);
+  ];
+  let rows, rl, budgets, invest, first, attempts: D1Result | null = null;
+  try {
+    [rows, rl, budgets, invest, first, attempts] = await env.DB.batch([
+      ...core,
+      env.DB.prepare(`SELECT ${ATTEMPT_COLS} FROM card_attempts WHERE date >= ? ORDER BY date DESC, time DESC, id DESC LIMIT 5000`).bind(from),
+    ]);
+  } catch (e) {
+    if (!/no such table/i.test(String((e as Error)?.message ?? e))) throw e;
+    [rows, rl, budgets, invest, first] = await env.DB.batch(core);
+  }
   return json({
-    from, rows: rows.results, rules: rl.results, budgets: budgets.results, invest_all: invest.results,
+    from, rows: rows.results, attempts: attempts?.results ?? [], rules: rl.results, budgets: budgets.results, invest_all: invest.results,
     first: (first.results[0] as any)?.first ?? null, categories: CATEGORIES, invest_classes: INVEST_CLASSES,
   });
 }
@@ -130,6 +141,12 @@ export async function editTxn(env: Env, b: any) {
 export async function deleteTxn(env: Env, b: any) {
   if (!Number.isInteger(b?.id)) return json({ error: "bad id" }, 400);
   await env.DB.prepare(`DELETE FROM finance_log WHERE id = ?`).bind(b.id).run();
+  return json({ ok: true });
+}
+
+export async function deleteAttempt(env: Env, b: any) {
+  if (!Number.isInteger(b?.id)) return json({ error: "bad id" }, 400);
+  await env.DB.prepare(`DELETE FROM card_attempts WHERE id = ?`).bind(b.id).run();
   return json({ ok: true });
 }
 

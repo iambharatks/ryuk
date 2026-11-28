@@ -3,13 +3,13 @@ import { ChevronLeft, ChevronRight, Download, Plus, Repeat, Search, Trash2, Wand
 import { Card } from "./ui";
 import {
   CATEGORIES, CHANNELS, INVEST_CLASSES, SPEND_CATS, byCategory, byClass, byMerchant, catLabel, classLabel, inr, inrShort, istToday, kindOf,
-  lastMonths, recurring, totals, type Budget, type CoinData, type CoinStore, type Txn,
+  lastMonths, recurring, totals, type Budget, type CardAttempt, type CoinData, type CoinStore, type Txn,
 } from "../coin";
 
 /* ================= Money: finance on its own, away from the daily logs ================= */
 
 type Mode = "month" | "year";
-type Tab = "overview" | "txns" | "invest" | "rules";
+type Tab = "overview" | "txns" | "invest" | "rules" | "attempts";
 type Filter = "all" | "spend" | "income" | "invest" | "transfer" | "uncat";
 
 const CLASS_COLOR: Record<string, string> = { mutual_fund: "#F4F4F6", stocks: "#C84B31", gold: "#D9A441", fd_rd: "#8E8E9A", retirement: "#B5B5C0", crypto: "#D9846F", real_estate: "#5E5E6A", other: "#41414C" };
@@ -30,7 +30,7 @@ export function Coin({ store }: { store: CoinStore }) {
   const [err, setErr] = useState("");
   const [mode, setMode] = useState<Mode>("month");
   const [key, setKey] = useState(istToday().slice(0, 7));
-  const [tab, setTab] = useState<Tab>(() => (["overview", "txns", "invest", "rules"].includes(sessionStorage.getItem("ryuk.coin.tab") ?? "") ? sessionStorage.getItem("ryuk.coin.tab") as Tab : "overview"));
+  const [tab, setTab] = useState<Tab>(() => (["overview", "txns", "invest", "rules", "attempts"].includes(sessionStorage.getItem("ryuk.coin.tab") ?? "") ? sessionStorage.getItem("ryuk.coin.tab") as Tab : "overview"));
   const [filter, setFilter] = useState<Filter>("all");
   const [editing, setEditing] = useState<Txn | null>(null);
   const [adding, setAdding] = useState(false);
@@ -44,6 +44,7 @@ export function Coin({ store }: { store: CoinStore }) {
   const switchMode = (m: Mode) => { setMode(m); setKey(m === "year" ? key.slice(0, 4) : key.length === 4 ? (key === istToday().slice(0, 4) ? istToday().slice(0, 7) : `${key}-12`) : key); };
   const [from, to] = rangeOf(mode, key);
   const rows = useMemo(() => (data?.rows ?? []).filter((t) => t.date >= from && t.date <= to), [data, from, to]);
+  const attempts = useMemo(() => (data?.attempts ?? []).filter((a) => a.date >= from && a.date <= to), [data, from, to]);
   const prevRows = useMemo(() => { const [a, b] = rangeOf(mode, shift(mode, key, -1)); return (data?.rows ?? []).filter((t) => t.date >= a && t.date <= b); }, [data, mode, key]);
   const tot = useMemo(() => totals(rows), [rows]);
   const prev = useMemo(() => totals(prevRows), [prevRows]);
@@ -91,9 +92,11 @@ export function Coin({ store }: { store: CoinStore }) {
       </div>
 
       <div className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1">
-        {([["overview", "Overview"], ["txns", "Transactions"], ["invest", "Investments"], ["rules", "Rules & budgets"]] as [Tab, string][]).map(([t, l]) => (
+        {([["overview", "Overview"], ["txns", "Transactions"], ["invest", "Investments"], ["rules", "Rules & budgets"], ["attempts", "Card attempts"]] as [Tab, string][]).map(([t, l]) => (
           <button key={t} onClick={() => setTab(t)} className={`chip !px-3 !py-1.5 ${tab === t ? "!border-apple/60 !text-ink" : ""}`}>
-            {l}{t === "txns" && uncat > 0 && <span className="ml-1.5 text-apple">· {uncat} to file</span>}
+            {l}
+            {t === "txns" && uncat > 0 && <span className="ml-1.5 text-apple">· {uncat} to file</span>}
+            {t === "attempts" && attempts.length > 0 && <span className="ml-1.5 text-slate">· {attempts.length}</span>}
           </button>
         ))}
       </div>
@@ -102,6 +105,7 @@ export function Coin({ store }: { store: CoinStore }) {
       {tab === "txns" && <Transactions rows={rows} filter={filter} setFilter={setFilter} onOpen={setEditing} />}
       {tab === "invest" && <Investments all={data} rows={rows} keyStr={key} mode={mode} onOpen={setEditing} />}
       {tab === "rules" && <RulesBudgets data={data} store={store} monthRows={(data.rows ?? []).filter((t) => t.date.startsWith(istToday().slice(0, 7)))} onChanged={load} flash={flash} />}
+      {tab === "attempts" && <CardAttempts attempts={attempts} onDelete={(id) => store.removeAttempt(id).then(() => { setData((d) => d && { ...d, attempts: (d.attempts ?? []).filter((a) => a.id !== id) }); flash("Removed"); }).catch((e) => flash((e as Error).message))} />}
 
       {editing && <TxnEditor txn={editing} store={store} onClose={() => setEditing(null)} flash={flash}
         onSaved={(row, applied) => { if (applied) { load(); flash(`Filed ${applied} more from ${row.merchant} the same way`); } else replace(row); setEditing(null); }}
@@ -627,5 +631,53 @@ function AddTxn({ store, onClose, onAdded }: { store: CoinStore; onClose: () => 
         <button disabled={busy} className="btn col-span-2 min-h-[44px] justify-center !border-apple/50">{busy ? "Adding…" : "Add"}</button>
       </form>
     </Sheet>
+  );
+}
+
+const fmtAttemptAmount = (a: CardAttempt) => a.currency === "INR" ? inr(a.amount, a.amount % 1 !== 0) : `${a.currency} ${a.amount.toLocaleString("en-IN", { minimumFractionDigits: a.amount % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
+
+function CardAttempts({ attempts, onDelete }: { attempts: CardAttempt[]; onDelete: (id: number) => void }) {
+  const [q, setQ] = useState("");
+  const shown = attempts.filter((a) => !q || [a.merchant, a.currency, String(a.amount), a.card_last4].some((v) => String(v ?? "").toLowerCase().includes(q.toLowerCase())));
+  const days = new Map<string, CardAttempt[]>();
+  for (const a of shown) days.set(a.date, [...(days.get(a.date) ?? []), a]);
+  return (
+    <div>
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <p className="font-mono text-[10.5px] text-slate-dim">Credit card OTP attempts kept separately — not counted as final payments or spending.</p>
+        <label className="relative md:w-64">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate" />
+          <input className="field !pl-9" placeholder="Merchant, currency, amount" value={q} onChange={(e) => setQ(e.target.value)} />
+        </label>
+      </div>
+      <div className="mt-4 space-y-5">
+        {[...days].map(([d, list]) => (
+          <section key={d}>
+            <div className="mb-1.5 flex items-baseline justify-between border-b border-hairline pb-1.5">
+              <span className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-slate">{dayLabel(d)}</span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-dim">{list.length} {list.length === 1 ? "attempt" : "attempts"}</span>
+            </div>
+            <ul>
+              {list.map((a) => (
+                <li key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg px-2 py-2.5 md:grid-cols-[52px_minmax(0,1fr)_auto_auto]">
+                  <span className="hidden font-mono text-[11px] tabular-nums text-slate-dim md:block">{a.time ?? ""}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-[15px] text-ink">{a.merchant || <span className="italic text-slate">no merchant</span>}</span>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[10.5px] text-slate-dim">
+                      <span className="md:hidden">{a.time ?? ""}</span>
+                      <span>credit card ··{a.card_last4}</span>
+                      <span>OTP attempt</span>
+                    </span>
+                  </span>
+                  <span className="text-right font-mono text-[14px] tabular-nums text-slate">{fmtAttemptAmount(a)}</span>
+                  <button type="button" aria-label="Remove attempt" onClick={() => onDelete(a.id)} className="rounded p-1.5 text-slate hover:bg-raised hover:text-apple"><Trash2 size={14} /></button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        {!shown.length && <Card className="px-4 py-10 text-center text-slate">No credit card OTP attempts in this period.</Card>}
+      </div>
+    </div>
   );
 }

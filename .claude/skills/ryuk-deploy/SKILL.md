@@ -8,7 +8,7 @@ Always confirm with the user before any remote action. Show the exact commands f
 
 ## Pre-flight (local, no confirmation needed)
 1. `npm run typecheck`
-2. `npm run test:sms`
+2. `npm run test:ingest` (or `npm test` for all suites)
 3. `git status` — make sure no secret is staged. Grep the diff for `AIza`, `bot[0-9]+:`, long base64/hex strings. Abort if found.
 4. Check both `wrangler.toml` and `dash/wrangler.toml` still contain the user's real IDs locally (not placeholders) — otherwise the deploy will break.
 

@@ -13,9 +13,13 @@ export type Txn = {
   merchant: string | null; balance: number | null; channel: string | null; raw_direction?: string | null; date_in_sms?: string | null;
   source: string | null; category: string | null; invest_class: string | null; category_src: string | null; note: string | null; created_at?: string;
 };
+export type CardAttempt = {
+  id: number; date: string; time: string | null; amount: number; currency: string; card_last4: string;
+  merchant: string | null; source: string | null; created_at?: string;
+};
 export type Rule = { id: number; pattern: string; category: string; invest_class: string | null; created_at?: string };
 export type Budget = { category: string; monthly_limit: number };
-export type CoinData = { from: string; rows: Txn[]; rules: Rule[]; budgets: Budget[]; invest_all: { invest_class: string | null; net: number; n: number }[]; first: string | null };
+export type CoinData = { from: string; rows: Txn[]; attempts?: CardAttempt[]; rules: Rule[]; budgets: Budget[]; invest_all: { invest_class: string | null; net: number; n: number }[]; first: string | null };
 export type NewTxn = { date: string; time?: string; type: Txn["type"]; amount: number; merchant?: string; channel?: string; category?: string; invest_class?: string; note?: string };
 export type TxnPatch = { category?: string | null; invest_class?: string | null; note?: string; merchant?: string; type?: string; channel?: string; remember?: boolean };
 
@@ -25,6 +29,7 @@ export interface CoinStore {
   add(t: NewTxn): Promise<Txn>;
   edit(id: number, p: TxnPatch): Promise<{ row: Txn; applied: number }>;
   remove(id: number): Promise<void>;
+  removeAttempt(id: number): Promise<void>;
   addRule(r: { pattern: string; category: string; invest_class?: string | null }): Promise<{ applied: number }>;
   deleteRule(id: number): Promise<void>;
   setBudget(category: string, limit: number | null): Promise<void>;
@@ -142,6 +147,7 @@ export function apiCoin(): CoinStore {
     add: async (t) => (await call<{ row: Txn }>("POST", "/api/coin/txn", t)).row,
     edit: (id, p) => call("PATCH", "/api/coin/txn", { id, ...p }),
     remove: async (id) => { await call("DELETE", "/api/coin/txn", { id }); },
+    removeAttempt: async (id) => { await call("DELETE", "/api/coin/attempt", { id }); },
     addRule: (r) => call("POST", "/api/coin/rules", r),
     deleteRule: async (id) => { await call("DELETE", "/api/coin/rules", { id }); },
     setBudget: async (category, monthly_limit) => { await call("PUT", "/api/coin/budgets", { category, monthly_limit }); },
@@ -197,10 +203,14 @@ export function demoCoin(): CoinStore {
     return n;
   };
   const exportRows = (from?: string, to?: string) => rows.filter((t) => (!from || t.date >= from) && (!to || t.date <= to)).slice().reverse();
+  const attempts: CardAttempt[] = [
+    { id: 1, date: day(1), time: "21:14", amount: 236, currency: "USD", card_last4: "7000", merchant: "ANTHROPIC", source: "sms" },
+    { id: 2, date: day(4), time: "12:07", amount: 1499, currency: "INR", card_last4: "7000", merchant: "AMAZON", source: "sms" },
+  ];
   return {
     demo: true,
     load: async () => ({
-      from: day(400), rows: rows.map((r) => ({ ...r })), rules: rules.map((r) => ({ ...r })), budgets: budgets.map((b) => ({ ...b })), first: rows.at(-1)?.date ?? null,
+      from: day(400), rows: rows.map((r) => ({ ...r })), attempts: attempts.map((a) => ({ ...a })), rules: rules.map((r) => ({ ...r })), budgets: budgets.map((b) => ({ ...b })), first: rows.at(-1)?.date ?? null,
       invest_all: byClass(rows).map((c) => ({ invest_class: c.cls, net: c.amount, n: c.n })),
     }),
     add: async (t) => {
@@ -227,6 +237,7 @@ export function demoCoin(): CoinStore {
       return { row: { ...r }, applied };
     },
     remove: async (i) => { const k = rows.findIndex((t) => t.id === i); if (k >= 0) rows.splice(k, 1); },
+    removeAttempt: async (i) => { const k = attempts.findIndex((a) => a.id === i); if (k >= 0) attempts.splice(k, 1); },
     addRule: async (r) => {
       const pattern = r.pattern.toUpperCase().replace(/\s+/g, " ").trim();
       if (pattern.length < 2) throw new Error("pattern needs at least 2 characters");

@@ -74,6 +74,8 @@ npx wrangler tail                 # live logs
 See HANDOFF.md for what is done and what is next.
 
 ## Project skills (in .claude/skills/)
+- `ryuk-debug` — fast, minimal-token triage and D1/Shortcut/Worker diagnostics.
+- `ryuk-optimize` — D1/Gemini/bundle free-tier optimizations and minimal-token file map.
 - `ryuk-deploy` — safe deploy/secret/schema routine.
 - `ryuk-sms-format` — teach the parser a new bank SMS format.
 - `ryuk-new-log-type` — add a new kind of life log end to end (Gemini → table → dashboard).

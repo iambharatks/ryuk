@@ -94,15 +94,17 @@ ok("page loads with media CSP", r.status === 200 && /media-src 'self' blob:/.tes
 
 // ---- the daily page ----
 const day = new Date(Date.now() + 19800e3).toISOString().slice(0, 10);
-const t0 = Date.now() - 3600e3;
+const dayStart = Date.parse(`${day}T00:00:00+05:30`);
+const t0 = Math.max(Date.now() - 3600e3, dayStart + 60e3);
+const t1 = Math.max(t0 - 600e3, dayStart);
 await BOT.captureLines([{ text: "bench 60x10", at: new Date(t0).toISOString() }, { text: "felt strong today", at: new Date(t0 + 60e3).toISOString() }]);
 r = await call("GET", `/api/page?day=${day}`);
 ok("page lists today's entries with what was parsed", r.body.entries?.length === 2 && r.body.entries[0].parsed[0]?.table === "strength", r.body);
 const e0 = r.body.entries[0];
-r = await call("PATCH", "/api/entry", { id: e0.id, text: "bench 70x8", at: new Date(t0 - 600e3).toISOString() });
+r = await call("PATCH", "/api/entry", { id: e0.id, text: "bench 70x8", at: new Date(t1).toISOString() });
 ok("edit entry re-parses it", /70x8/.test(r.body.reply ?? ""), r.body);
 const st = q(`SELECT weight_kg, logged_at FROM strength WHERE message_id = ${e0.id}`);
-ok("edited row has new values and time", st.length === 1 && st[0].weight_kg === 70 && st[0].logged_at === new Date(t0 - 600e3).toISOString(), st);
+ok("edited row has new values and time", st.length === 1 && st[0].weight_kg === 70 && st[0].logged_at === new Date(t1).toISOString(), st);
 ok("edited message marked corrected", q(`SELECT status, text FROM messages WHERE id = ${e0.id}`)[0].status === "corrected");
 r = await call("PATCH", "/api/entry", { id: e0.id, text: "", at: "nope" });
 ok("bad edit rejected", r.status === 400);
@@ -341,6 +343,11 @@ ex = await dash.fetch(new Request("https://dash.test/api/coin/export?format=csv"
 ok("export needs a sign-in", ex.status === 401);
 r = await call("DELETE", "/api/coin/txn", { id: manualId });
 ok("erase a transaction", r.status === 200 && !sq.prepare("SELECT 1 FROM finance_log WHERE id = ?").get(manualId));
+sq.exec(`INSERT INTO card_attempts (date, time, amount, currency, card_last4, merchant, sms_hash) VALUES ('${today}', '21:10', 236, 'USD', '7000', 'ANTHROPIC', 'ca1')`);
+r = await call("GET", "/api/coin");
+ok("card attempts returned separately without sms_hash or mixing into rows", r.body.attempts?.length === 1 && r.body.attempts[0].merchant === "ANTHROPIC" && !("sms_hash" in r.body.attempts[0]) && !r.body.rows.some((x) => x.merchant === "ANTHROPIC"), r.body);
+r = await call("DELETE", "/api/coin/attempt", { id: r.body.attempts[0].id });
+ok("erase a card attempt", r.status === 200 && !sq.prepare("SELECT 1 FROM card_attempts").all().length);
 
 // ---- sign-in: website passkeys ----
 const { softKey, der } = await import("./softkey.mjs");

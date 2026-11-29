@@ -3,6 +3,8 @@ import { Check, ChevronLeft, ChevronRight, Feather, PenLine, Square, Trash2, X }
 import type { Entry, PageData, Store, Task } from "../store";
 import { istDay } from "../store";
 import { MiniApple, RULES, Watcher } from "./Lore";
+import { QuickSetButton } from "./Health";
+import type { GymStore } from "../gym";
 
 /**
  * The daily page. One page per day. Lines you write are stamped with the time you START writing them,
@@ -49,7 +51,7 @@ function HandBox({ done }: { done: boolean }) {
   );
 }
 
-export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Store; onChanged?: () => void; onApple?: () => void; write?: number }) {
+export function DeathPage({ store, gym, onChanged, onApple, write = 0 }: { store: Store; gym?: GymStore; onChanged?: () => void; onApple?: () => void; write?: number }) {
   const today = istDay();
   const [day, setDay] = useState(today);
   // page turn: a snapshot of the page being left rides on a leaf that turns on the spine
@@ -390,6 +392,7 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
                 placeholder={taskMode ? "an intention for today…" : isToday ? "write what you did…" : `add to ${day}…`}
                 enterKeyHint="done" autoCapitalize="off" autoCorrect="off" spellCheck={false}
                 className="dn-input dn-hand !filter-none min-w-0 flex-1" />
+              {gym && isToday && <span className="mb-[6px] ml-2 shrink-0"><QuickSetButton gym={gym} onLogged={() => { load(day); onChanged?.(); }} /></span>}
             </div>
             <div className="pb-[9px] font-mono text-[10px] text-[rgba(60,50,40,.45)]">{startAt ? "stamped" : ""}</div>
           </div>

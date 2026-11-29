@@ -8,10 +8,16 @@
  * Every request on these paths is treated as a bank SMS, whatever "source" says, so an SMS can
  * never end up on the Gemini path by mistake. Unparsed SMS are dropped, not sent anywhere.
  * Only the parsed fields are stored; the SMS text is not. Nothing financial is logged.
+ * With a vault set up (src/vault.ts), amounts, accounts and merchants are sealed with the owner's public key
+ * before they are written: the database then holds only ciphertext for them.
  * Authenticated, valid requests always get 200 {ok, status} so the Shortcut never shows an error.
+ *
+ * recordFinance() is the one path every bank message takes, from the Shortcut or from Telegram's /money mode.
  */
 import { parseBankSMS, parseCardAttempt } from "./finance";
 import { classify, type Rule } from "./classify";
+import { maskPII } from "./privacy";
+import { AAD, seal, vaultPublicKey } from "./vault";
 
 export interface IngestEnv {
   DB: D1Database;
@@ -50,6 +56,83 @@ async function smsHash(text: string, key: string): Promise<string> {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+export type FinanceResult = {
+  status: "recorded" | "recorded_attempt" | "duplicate" | "ignored";
+  type?: string; amount?: number; currency?: string; merchant?: string | null; category?: string | null; sealed?: boolean;
+};
+
+/** Parse, dedupe, file, mask, seal and store one bank message. Never sends anything anywhere. */
+export async function recordFinance(env: IngestEnv, text: string, atMs: number): Promise<FinanceResult> {
+  if (!env.INGEST_KEY) throw new Error("INGEST_KEY not configured");
+  const parsed = parseBankSMS(text);
+  const attempt = parsed ? null : parseCardAttempt(text);
+  if (!parsed && !attempt) return { status: "ignored" };
+
+  const hash = await smsHash(text, env.INGEST_KEY);
+  const { date, time } = istDateTime(atMs);
+  const pub = await vaultPublicKey(env.DB);
+
+  if (attempt) {
+    if (await env.DB.prepare(`SELECT 1 FROM card_attempts WHERE sms_hash = ?`).bind(hash).first()) return { status: "duplicate" };
+    const merchant = maskPII(attempt.merchant) || null;
+    if (pub) {
+      const enc = await seal(pub, { amount: attempt.amount, card_last4: attempt.card_last4, merchant }, AAD.attempt);
+      await env.DB.prepare(`INSERT OR IGNORE INTO card_attempts (date, time, amount, currency, card_last4, merchant, source, sms_hash, enc) VALUES (?,?,0,?,'',NULL,'sms',?,?)`)
+        .bind(date, time, attempt.currency, hash, enc).run();
+    } else {
+      await env.DB.prepare(`INSERT OR IGNORE INTO card_attempts (date, time, amount, currency, card_last4, merchant, source, sms_hash) VALUES (?,?,?,?,?,?, 'sms', ?)`)
+        .bind(date, time, attempt.amount, attempt.currency, attempt.card_last4, merchant, hash).run();
+    }
+    return { status: "recorded_attempt", amount: attempt.amount, currency: attempt.currency, merchant, sealed: !!pub };
+  }
+
+  const p = parsed!;
+  if (await env.DB.prepare(`SELECT 1 FROM finance_log WHERE sms_hash = ?`).bind(hash).first()) return { status: "duplicate" };
+  // file it (your rules first, then the built-in keyword lists) on the unmasked name — plain code, nothing leaves the Worker
+  let filed = null as ReturnType<typeof classify>;
+  try {
+    const { results } = await env.DB.prepare(`SELECT pattern, category, invest_class FROM finance_rules`).all<Rule>();
+    filed = classify({ merchant: p.merchant, type: p.type, channel: p.channel }, results ?? []);
+  } catch { filed = classify({ merchant: p.merchant, type: p.type, channel: p.channel }); }   // rules table not migrated yet
+  const merchant = maskPII(p.merchant) || null;
+
+  if (pub) {
+    const enc = await seal(pub, {
+      amount: p.amount, account_last4: p.account_last4, merchant, balance: p.balance,
+      raw_direction: p.raw_direction, date_in_sms: p.date_in_sms, note: null,
+    }, AAD.finance);
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO finance_log (date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, sms_hash, category, invest_class, category_src, enc)
+       VALUES (?,?,?, 0, '', NULL, NULL, ?, NULL, NULL, 'sms', ?,?,?,?,?)`,
+    ).bind(date, time, p.type, p.channel, hash, filed?.category ?? null, filed?.invest_class ?? null, filed?.src ?? null, enc).run();
+  } else {
+    try {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO finance_log (date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, sms_hash, category, invest_class, category_src)
+         VALUES (?,?,?,?,?,?,?,?,?,?, 'sms', ?,?,?,?)`,
+      ).bind(date, time, p.type, p.amount, p.account_last4, merchant, p.balance,
+        p.channel, p.raw_direction, p.date_in_sms, hash, filed?.category ?? null, filed?.invest_class ?? null, filed?.src ?? null).run();
+    } catch (e) {
+      // migrations/003_money.sql not run yet: record without the category so the Shortcut never fails
+      if (!/no (such )?column|has no column/i.test(String((e as Error)?.message ?? e))) throw e;
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO finance_log (date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, sms_hash)
+         VALUES (?,?,?,?,?,?,?,?,?,?, 'sms', ?)`,
+      ).bind(date, time, p.type, p.amount, p.account_last4, merchant, p.balance, p.channel, p.raw_direction, p.date_in_sms, hash).run();
+    }
+  }
+  return { status: "recorded", type: p.type, amount: p.amount, merchant, category: filed?.category ?? null, sealed: !!pub };
+}
+
+/** The detail-free Telegram ping: no amount, merchant or account, ever. */
+export async function financePing(env: IngestEnv) {
+  if (env.FINANCE_ALERTS === "0" || !env.TELEGRAM_TOKEN || !env.OWNER_CHAT_ID) return;
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendMessage`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: env.OWNER_CHAT_ID, text: "💰 Finance entry logged" }),
+  }).catch(() => {});
+}
+
 export async function handleFinance(req: Request, env: IngestEnv): Promise<Response> {
   if (req.method !== "POST") return json({ error: "not found" }, 404);
   if (!env.INGEST_KEY) return json({ error: "INGEST_KEY not configured" }, 503);
@@ -64,54 +147,9 @@ export async function handleFinance(req: Request, env: IngestEnv): Promise<Respo
   text = text.trim();
   if (!text) return json({ error: "empty text" }, 400);
 
-  const parsed = parseBankSMS(text);
-  const attempt = parsed ? null : parseCardAttempt(text);
-  if (!parsed && !attempt) return json({ ok: true, status: "ignored" });
-
-  const hash = await smsHash(text, env.INGEST_KEY);
   const atMs = at && !Number.isNaN(Date.parse(at)) ? Date.parse(at) : Date.now();
-  const { date, time } = istDateTime(atMs);
-
-  if (attempt) {
-    if (await env.DB.prepare(`SELECT 1 FROM card_attempts WHERE sms_hash = ?`).bind(hash).first()) return json({ ok: true, status: "duplicate" });
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO card_attempts (date, time, amount, currency, card_last4, merchant, source, sms_hash)
-       VALUES (?,?,?,?,?,?, 'sms', ?)`,
-    ).bind(date, time, attempt.amount, attempt.currency, attempt.card_last4, attempt.merchant || null, hash).run();
-    return json({ ok: true, status: "recorded_attempt", amount: attempt.amount, currency: attempt.currency, merchant: attempt.merchant });
-  }
-
-  if (!parsed) return json({ ok: true, status: "ignored" });
-
-  if (await env.DB.prepare(`SELECT 1 FROM finance_log WHERE sms_hash = ?`).bind(hash).first()) return json({ ok: true, status: "duplicate" });
-  // file it (your rules first, then the built-in keyword lists) — plain code, nothing leaves the Worker
-  let filed = null as ReturnType<typeof classify>;
-  try {
-    const { results } = await env.DB.prepare(`SELECT pattern, category, invest_class FROM finance_rules`).all<Rule>();
-    filed = classify({ merchant: parsed.merchant, type: parsed.type, channel: parsed.channel }, results ?? []);
-  } catch { filed = classify({ merchant: parsed.merchant, type: parsed.type, channel: parsed.channel }); }   // rules table not migrated yet
-  try {
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO finance_log (date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, sms_hash, category, invest_class, category_src)
-       VALUES (?,?,?,?,?,?,?,?,?,?, 'sms', ?,?,?,?)`,
-    ).bind(date, time, parsed.type, parsed.amount, parsed.account_last4, parsed.merchant || null, parsed.balance,
-      parsed.channel, parsed.raw_direction, parsed.date_in_sms, hash, filed?.category ?? null, filed?.invest_class ?? null, filed?.src ?? null).run();
-  } catch (e) {
-    // migrations/003_money.sql not run yet: record without the category so the Shortcut never fails
-    if (!/no (such )?column|has no column/i.test(String((e as Error)?.message ?? e))) throw e;
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO finance_log (date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, sms_hash)
-       VALUES (?,?,?,?,?,?,?,?,?,?, 'sms', ?)`,
-    ).bind(date, time, parsed.type, parsed.amount, parsed.account_last4, parsed.merchant || null, parsed.balance,
-      parsed.channel, parsed.raw_direction, parsed.date_in_sms, hash).run();
-  }
-
-  // no amount, merchant or account in the ping
-  if (env.FINANCE_ALERTS !== "0" && env.TELEGRAM_TOKEN && env.OWNER_CHAT_ID) {
-    await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendMessage`, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: env.OWNER_CHAT_ID, text: "💰 Finance entry logged" }),
-    }).catch(() => {});
-  }
-  return json({ ok: true, status: "recorded", type: parsed.type, amount: parsed.amount, merchant: parsed.merchant, category: filed?.category ?? null });
+  const r = await recordFinance(env, text, atMs);
+  if (r.status === "recorded") await financePing(env);
+  // the reply goes only to your own Shortcut; nothing is logged
+  return json({ ok: true, ...r });
 }

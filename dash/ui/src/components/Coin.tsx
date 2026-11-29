@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Plus, Repeat, Search, Trash2, Wand2, X } from "lucide-react";
 import { Card } from "./ui";
+import { VaultGate } from "./VaultUI";
+import { useVault } from "../vault";
 import {
   CATEGORIES, CHANNELS, INVEST_CLASSES, SPEND_CATS, byCategory, byClass, byMerchant, catLabel, classLabel, inr, inrShort, istToday, kindOf,
   lastMonths, recurring, totals, type Budget, type CardAttempt, type CoinData, type CoinStore, type Txn,
@@ -35,9 +37,16 @@ export function Coin({ store }: { store: CoinStore }) {
   const [editing, setEditing] = useState<Txn | null>(null);
   const [adding, setAdding] = useState(false);
   const [note, setNote] = useState("");
+  const [locked, setLocked] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
+  const vs = useVault();
 
-  const load = () => store.load().then((d) => { setData(d); setErr(""); }).catch((e) => setErr((e as Error).message));
+  const load = () => store.load()
+    .then((d) => { setData(d); setErr(""); setLocked(false); })
+    .catch((e) => { if ((e as Error).name === "VaultLocked") { setLocked(true); setData(null); } else setErr((e as Error).message); });
   useEffect(() => { load(); }, [store]);
+  // unlocking or locking anywhere (the key panel, another view) reloads what this view shows
+  useEffect(() => { if (!store.demo && vs.status !== "loading") load(); }, [vs.status]);
   useEffect(() => { sessionStorage.setItem("ryuk.coin.tab", tab); }, [tab]);
   const flash = (m: string) => { setNote(m); setTimeout(() => setNote(""), 3200); };
 
@@ -53,6 +62,7 @@ export function Coin({ store }: { store: CoinStore }) {
 
   const replace = (row: Txn) => setData((d) => d && { ...d, rows: d.rows.map((t) => (t.id === row.id ? row : t)) });
 
+  if (locked) return <VaultGate what="your money" onOpen={load} />;
   if (err && !data) return (
     <Card className="p-8 text-center">
       <p className="font-serif text-2xl text-ink">The ledger of coin could not be opened.</p>
@@ -65,6 +75,14 @@ export function Coin({ store }: { store: CoinStore }) {
 
   return (
     <div className="space-y-6">
+      {!store.demo && vs.status === "none" && (setupOpen
+        ? <VaultGate what="your money" onOpen={() => { setSetupOpen(false); load(); }} />
+        : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-apple/40 bg-apple/[0.06] px-4 py-3 text-[13.5px] text-ink">
+            <span>🔓 Your money data is stored readable. Encrypt it so only you can read it.</span>
+            <button className="btn !py-1.5 !border-apple/50" onClick={() => setSetupOpen(true)}>Set up encryption</button>
+          </div>
+        ))}
       {/* period + actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">

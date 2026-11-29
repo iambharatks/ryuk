@@ -146,5 +146,92 @@ ok("log: reply sent to Telegram", telegram.at(-1)?.includes("Bench press"));
 eq("log: empty text -> 400", (await post("/ingest/log", "lk", { text: "" })).status, 400);
 eq("log: wrong key -> 401", (await post("/ingest/log", "hk", { text: "x" })).status, 401);
 
+// ---------------- vault: money and health sealed with the owner's public key ----------------
+const V = await import("../.wrangler/lib/vault.js");
+const { maskPII } = await import("../.wrangler/lib/privacy.js");
+eq("mask: phone", maskPII("call 9876543210"), "call •••••10");
+eq("mask: email", maskPII("ravi.k@gmail.com"), "r•••@gmail.com");
+eq("mask: digits in a UPI handle", maskPII("ravi12345@okaxis"), "ravi•••45@okaxis");
+eq("mask: names untouched", maskPII("Shyam medical s"), "Shyam medical s");
+
+const vault = await V.createVault("test passphrase for the vault", 1000);
+sq.prepare(`INSERT INTO vault (id, public_key, wrapped_pass, wrapped_recovery) VALUES (1, ?, ?, ?)`)
+  .run(vault.record.public_key, vault.record.wrapped_pass, vault.record.wrapped_recovery);
+const openF = (enc) => V.open(vault.privateKey, vault.record.public_key, enc, V.AAD.finance);
+
+const SEALED_SMS = "ICICI Bank Acct XX4821 debited for Rs 742.50 on 29-Nov-26; ravi12345@okaxis credited. UPI:123456789012.";
+r = await post("/ingest/finance", "ik", { text: SEALED_SMS });
+eq("vault: SMS recorded and sealed", [r.body.status, r.body.sealed], ["recorded", true]);
+let srow = q("SELECT * FROM finance_log ORDER BY id DESC LIMIT 1")[0];
+eq("vault: no readable amount/account/merchant in the row", [srow.amount, srow.account_last4, srow.merchant, srow.balance, srow.raw_direction, srow.date_in_sms], [0, "", null, null, null, null]);
+ok("vault: row holds an envelope", V.isSealed(srow.enc), srow.enc);
+ok("vault: the SMS text and its numbers appear nowhere in the row", !/742|4821|ravi|12345/.test(JSON.stringify(srow)), srow);
+const opened = await openF(srow.enc);
+eq("vault: owner's key opens it (masked merchant inside)", [opened.amount, opened.account_last4, opened.merchant], [742.5, "4821", "ravi•••45@okaxis"]);
+ok("vault: filing still works on sealed rows", srow.type === "debit" && srow.channel === "upi");
+r = await post("/ingest/finance", "ik", { text: SEALED_SMS });
+eq("vault: a resent SMS is still caught as a duplicate", r.body.status, "duplicate");
+let wrongKeyFails = false;
+try { const other = await V.createVault("another passphrase entirely", 1000); await V.open(other.privateKey, other.record.public_key, srow.enc, V.AAD.finance); } catch { wrongKeyFails = true; }
+ok("vault: any other key fails to open it", wrongKeyFails);
+
+r = await post("/ingest/finance", "ik", { text: "112233 is One-Time Password for INR 1299.00 transaction towards SPOTIFY using ICICI Bank Credit Card XX7000. OTPs are SECRET." });
+const arow = q("SELECT * FROM card_attempts ORDER BY id DESC LIMIT 1")[0];
+const aopen = await V.open(vault.privateKey, vault.record.public_key, arow.enc, V.AAD.attempt);
+eq("vault: card attempt sealed", [r.body.status, arow.amount, arow.card_last4, arow.merchant, aopen.amount, aopen.card_last4, aopen.merchant], ["recorded_attempt", 0, "", null, 1299, "7000", "SPOTIFY"]);
+
+r = await post("/ingest/health", "hk", { date: "2026-11-22", steps: "8,000", sleep: "7h 10m" });
+let hrow = q("SELECT * FROM health_log WHERE date = '2026-11-22'")[0];
+const hopen = async (f) => V.open(vault.privateKey, vault.record.public_key, JSON.parse(hrow.enc)[f], V.AAD.health("2026-11-22", f));
+eq("vault: health sealed per field, raw payload not kept", [r.body.status, r.body.sealed, hrow.steps, hrow.sleep_minutes, hrow.raw_json], ["recorded", true, null, null, null]);
+eq("vault: health values open with the owner's key", [await hopen("steps"), await hopen("sleep_minutes")], [8000, 430]);
+await post("/ingest/health", "hk", { date: "2026-11-22", steps: 9100 });
+hrow = q("SELECT * FROM health_log WHERE date = '2026-11-22'")[0];
+eq("vault: a later sync fills in without wiping other fields", [await hopen("steps"), await hopen("sleep_minutes")], [9100, 430]);
+let movedFails = false;
+try { await V.open(vault.privateKey, vault.record.public_key, JSON.parse(hrow.enc).steps, V.AAD.health("2026-11-23", "steps")); } catch { movedFails = true; }
+ok("vault: a value copied to another day/field won't open", movedFails);
+
+// ---------------- Telegram /money mode ----------------
+const deleted = [], logs = [];
+const baseFetch = globalThis.fetch;
+globalThis.fetch = async (url, init) => {
+  if (String(url).includes("/deleteMessage")) { deleted.push(JSON.parse(init.body).message_id); return new Response("{}"); }
+  return baseFetch(url, init);
+};
+const baseLog = console.log;
+console.log = (...a) => { logs.push(a.join(" ")); baseLog(...a); };
+let mid = 900;
+const tg = async (text, date = Math.floor(Date.now() / 1000)) => {
+  mid++;
+  await bot.fetch(new Request("https://x/", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "w", "content-type": "application/json" },
+    body: JSON.stringify({ update_id: mid, message: { message_id: mid, date, chat: { id: 42 }, text } }) }), env);
+  return mid;
+};
+const msgsBefore = q("SELECT COUNT(*) n FROM messages")[0].n, geminiBefore = gemini, finBefore = q("SELECT COUNT(*) n FROM finance_log")[0].n;
+await tg("/money");
+ok("money: mode on", /Money mode on/.test(telegram.at(-1)), telegram.at(-1));
+const TG_SMS = "ICICI Bank Acct XX4821 debited for Rs 318.00 on 29-Nov-26; ZOMATO credited. UPI:123456789012.";
+let id1 = await tg(TG_SMS);
+eq("money: recorded, sealed, filed — reply has no amount or merchant", [/Saved \(encrypted\) · Food & dining/.test(telegram.at(-1)), /318|ZOMATO|4821/.test(telegram.at(-1))], [true, false]);
+ok("money: your message is deleted from the chat", deleted.includes(id1) && /deleted from this chat/.test(telegram.at(-1)), deleted);
+eq("money: stored once, never as a chat message, never sent to Gemini",
+  [q("SELECT COUNT(*) n FROM finance_log")[0].n - finBefore, q("SELECT COUNT(*) n FROM messages")[0].n - msgsBefore, gemini - geminiBefore], [1, 0, 0]);
+ok("money: the bank text never reaches the logs", !logs.some((l) => /ZOMATO|318|4821/.test(l)), logs);
+let id2 = await tg("lunch was great today");
+eq("money: non-bank text in money mode is not saved, not sent to Gemini, still deleted", [/Couldn't read that/.test(telegram.at(-1)), gemini - geminiBefore, deleted.includes(id2)], [true, 0, true]);
+await tg(`${TG_SMS}\n\nICICI Bank Acct XX4821 debited for Rs 95.00 on 29-Nov-26; BLINKIT credited. UPI:123456789012.`);
+eq("money: two SMS pasted with a blank line → both read", (telegram.at(-1).match(/^/gm) || []).length >= 3 && /Already saved/.test(telegram.at(-1)) && /Saved \(encrypted\) · Groceries/.test(telegram.at(-1)), true);
+await tg("/done");
+ok("money: /done turns it off", /Money mode off/.test(telegram.at(-1)));
+await tg("/money " + TG_SMS);
+eq("money: one-shot /money <sms> works (and catches the duplicate)", [/Already saved/.test(telegram.at(-1)), deleted.includes(mid)], [true, true]);
+await tg("/money");
+sq.prepare(`UPDATE chat_mode SET last_at = ?`).run(new Date(Date.now() - 16 * 60e3).toISOString());
+await tg("bench 3x10 60");
+ok("money: after 15 quiet minutes the mode ends and normal logging resumes", gemini - geminiBefore === 1 && !q("SELECT 1 FROM chat_mode").length);
+console.log = baseLog;
+globalThis.fetch = baseFetch;
+
 console.log(fail ? `\n${fail} FAILED` : "\nall ingest tests passed");
 process.exit(fail ? 1 : 0);

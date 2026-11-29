@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, LogOut, Plus, Smartphone, Trash2, X } from "lucide-react";
+import { VaultSettings } from "./VaultUI";
+import { vault } from "../vault";
 import { type Me, addPasskey, me, passkeysWork, removeDevice, removePasskey, renamePasskey, signOut, signOutEverywhere, startPairing, thisDevice } from "../auth";
 
 const when = (iso: string | null) => (iso ? new Date(iso.includes("T") ? iso : iso.replace(" ", "T") + "Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "never");
@@ -109,12 +111,17 @@ export function Keys({ onClose, demo }: { onClose: () => void; demo: boolean }) 
           <button className="btn mt-2 w-full justify-center" disabled={busy} onClick={showCode}><Smartphone size={14} />Pair the iPhone app</button>
         )}
 
+        {!demo && (<>
+          <div className="eyebrow mb-2 mt-6">Vault · money &amp; health encryption</div>
+          <VaultSettings />
+        </>)}
+
         {err && <p role="alert" className="mt-3 text-[12.5px] text-apple">{err}</p>}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
-          <button className="btn" disabled={busy} onClick={() => run(signOut, () => location.assign("/login"))}><LogOut size={14} />Sign out</button>
+          <button className="btn" disabled={busy} onClick={() => run(async () => { await vault.lock(); await signOut(); }, () => location.assign("/login"))}><LogOut size={14} />Sign out</button>
           <button className="btn !text-apple" disabled={busy}
-            onClick={() => confirm("Sign out on every device, the app included?") && run(signOutEverywhere, () => location.assign("/login"))}>
+            onClick={() => confirm("Sign out on every device, the app included?") && run(async () => { await vault.lock(); await signOutEverywhere(); }, () => location.assign("/login"))}>
             Sign out everywhere{info?.sessions ? ` (${info.sessions})` : ""}
           </button>
         </div>

@@ -3,6 +3,7 @@
  * Categories and investment classes come from the bot's own classifier (src/classify.ts) so both sides agree.
  */
 import { CATEGORIES, INVEST_CLASSES, NOT_SPEND, classify, type Rule as CRule } from "../../../src/classify";
+import { VaultLocked, vault } from "./vault";
 
 export { CATEGORIES, INVEST_CLASSES, NOT_SPEND };
 export type CatKey = keyof typeof CATEGORIES;
@@ -133,6 +134,16 @@ function download(name: string, type: string, body: string) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+const EXPORT_COLS = ["date", "time", "type", "amount", "merchant", "category", "invest_class", "channel", "account_last4", "balance", "note", "source"] as const;
+/** CSV / JSON built in the browser from rows already opened here. A leading = + - @ is defused so a spreadsheet never runs it. */
+function downloadRows(rows: Txn[], format: "csv" | "json", name: string) {
+  const out = rows.map((r) => ({ ...Object.fromEntries(EXPORT_COLS.map((c) => [c, (r as any)[c] ?? null])), category_label: r.category ? catLabel(r.category) : "", invest_class_label: r.invest_class ? classLabel(r.invest_class) : "" }));
+  if (format === "json") return download(name, "application/json", JSON.stringify({ exported_at: new Date().toISOString(), rows: out }, null, 2));
+  const cols = [...EXPORT_COLS, "category_label", "invest_class_label"];
+  const cell = (v: unknown) => { if (v == null) return ""; let x = String(v); if (typeof v === "string" && /^[=+\-@\t\r]/.test(x)) x = "'" + x; return /[",\r\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  download(name, "text/csv;charset=utf-8", "\uFEFF" + [cols.join(","), ...out.map((r) => cols.map((c) => cell((r as any)[c])).join(","))].join("\r\n"));
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
   const out = await res.json().catch(() => ({}));
@@ -141,22 +152,102 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export function apiCoin(): CoinStore {
+  // With a vault, rows arrive sealed: they are opened here after you unlock, and everything that needs amounts or
+  // merchants (totals, re-filing, rules on past rows, export) runs in this tab. Edits and new rows are sealed here.
+  let last: { rows: Txn[]; rules: Rule[] } = { rows: [], rules: [] };
+  const byId = (id: number) => last.rows.find((r) => r.id === id);
+
+  /** Apply filing decisions computed here to sealed rows (never overrides one you filed by hand). */
+  async function fileHere(pairs: { row: Txn; f: { category: string | null; invest_class: string | null; src: string | null } }[]) {
+    const updates = pairs.filter(({ row, f }) => row.category_src !== "manual" && (row.category !== f.category || row.invest_class !== f.invest_class))
+      .map(({ row, f }) => ({ id: row.id, category: f.category, invest_class: f.invest_class, src: f.src }));
+    for (let i = 0; i < updates.length; i += 400) await call("PATCH", "/api/coin/txns", { updates: updates.slice(i, i + 400) });
+    return updates.length;
+  }
+  const matching = (pattern: string, except?: number) => last.rows.filter((r) => r.id !== except && (r.merchant ?? "").toUpperCase().includes(pattern.toUpperCase().replace(/\s+/g, " ").trim()));
+
   return {
     demo: false,
-    load: () => call("GET", "/api/coin"),
-    add: async (t) => (await call<{ row: Txn }>("POST", "/api/coin/txn", t)).row,
-    edit: (id, p) => call("PATCH", "/api/coin/txn", { id, ...p }),
-    remove: async (id) => { await call("DELETE", "/api/coin/txn", { id }); },
+    load: async () => {
+      const [d] = await Promise.all([call<CoinData>("GET", "/api/coin"), vault.ready()]);
+      if (vault.on) {
+        if (!vault.unlocked) throw new VaultLocked();
+        d.rows = await Promise.all(d.rows.map((r) => vault.openFinance(r)));
+        d.attempts = await Promise.all((d.attempts ?? []).map((a) => vault.openAttempt(a)));
+      }
+      // all-time investment totals from the rows themselves (the server can't add up sealed amounts)
+      d.invest_all = byClass(d.rows).map((c) => ({ invest_class: c.cls, net: c.amount, n: c.n }));
+      last = { rows: d.rows, rules: d.rules };
+      return d;
+    },
+    add: async (t) => {
+      if (!vault.on) return (await call<{ row: Txn }>("POST", "/api/coin/txn", t)).row;
+      if (!vault.unlocked) throw new VaultLocked();
+      const f = t.category
+        ? { category: t.category, invest_class: t.category === "investment" ? t.invest_class || "other" : null, src: "manual" }
+        : classify({ merchant: t.merchant, type: t.type, channel: t.channel }, last.rules as CRule[]);
+      const enc = await vault.sealFinance({ amount: t.amount, merchant: t.merchant || null, account_last4: "", note: t.note || null });
+      const { row } = await call<{ row: Txn }>("POST", "/api/coin/txn", {
+        date: t.date, time: t.time, type: t.type, channel: t.channel || "cash",
+        category: f?.category ?? null, invest_class: f?.invest_class ?? null, category_src: f?.src ?? null, enc,
+      });
+      const opened = await vault.openFinance(row);
+      last.rows = [opened, ...last.rows];
+      return opened;
+    },
+    edit: async (id, p) => {
+      if (!vault.on) return call("PATCH", "/api/coin/txn", { id, ...p });
+      if (!vault.unlocked) throw new VaultLocked();
+      const cur = byId(id);
+      if (!cur) throw new Error("reload and try again");
+      const { merchant, note, remember, ...plain } = p;
+      const body: Record<string, unknown> = { id, ...plain };
+      if (merchant !== undefined || note !== undefined)
+        body.enc = await vault.sealFinance({ ...cur, merchant: merchant !== undefined ? merchant || null : cur.merchant, note: note !== undefined ? note || null : cur.note });
+      if (remember) body.remember = true;
+      const res = await call<{ row: Txn; rule?: Rule | null }>("PATCH", "/api/coin/txn", body);
+      const row = await vault.openFinance(res.row);
+      last.rows = last.rows.map((r) => (r.id === id ? row : r));
+      let applied = 0;
+      if (remember && row.category && row.merchant) {
+        // the server saved the rule; filing the past rows needs their merchants, which only this tab can read
+        const f = { category: row.category, invest_class: row.invest_class, src: "rule" };
+        applied = await fileHere(matching(row.merchant, id).map((r) => ({ row: r, f })));
+      }
+      return { row, applied };
+    },
+    remove: async (id) => { await call("DELETE", "/api/coin/txn", { id }); last.rows = last.rows.filter((r) => r.id !== id); },
     removeAttempt: async (id) => { await call("DELETE", "/api/coin/attempt", { id }); },
-    addRule: (r) => call("POST", "/api/coin/rules", r),
+    addRule: async (r) => {
+      const res = await call<{ applied: number }>("POST", "/api/coin/rules", r);
+      if (!vault.on) return res;
+      if (!vault.unlocked) throw new VaultLocked();
+      const f = { category: r.category, invest_class: r.category === "investment" ? r.invest_class || "other" : null, src: "rule" };
+      return { applied: await fileHere(matching(r.pattern).map((row) => ({ row, f }))) };
+    },
     deleteRule: async (id) => { await call("DELETE", "/api/coin/rules", { id }); },
     setBudget: async (category, monthly_limit) => { await call("PUT", "/api/coin/budgets", { category, monthly_limit }); },
-    reclassify: () => call("POST", "/api/coin/reclassify"),
+    reclassify: async () => {
+      if (!vault.on) return call("POST", "/api/coin/reclassify");
+      if (!vault.unlocked) throw new VaultLocked();
+      const rules = (await call<CoinData>("GET", "/api/coin")).rules as CRule[];
+      const changed = await fileHere(last.rows.map((row) => {
+        const f = classify(row, rules);
+        return { row, f: { category: f?.category ?? null, invest_class: f?.invest_class ?? null, src: f?.src ?? null } };
+      }));
+      return { changed };
+    },
     exportFile: async (format, from, to) => {
-      // fetched (not a plain link) so an expired Access session shows an error instead of a login page saved as a file
+      if (vault.on) {
+        // sealed rows: built here from what this tab has opened, never on the server
+        if (!vault.unlocked) throw new VaultLocked();
+        const rows = last.rows.filter((r) => (!from || r.date >= from) && (!to || r.date <= to)).slice().reverse();
+        return downloadRows(rows, format, `ryuk-money-${from ?? "start"}-to-${to ?? istToday()}.${format}`);
+      }
+      // fetched (not a plain link) so an expired session shows an error instead of a login page saved as a file
       const q = new URLSearchParams({ format, ...(from ? { from } : {}), ...(to ? { to } : {}) });
       const res = await fetch(`/api/coin/export?${q}`);
-      if (!res.ok) throw new Error(`Export failed: HTTP ${res.status}${res.status === 403 ? " (signed out? reload the page)" : ""}`);
+      if (!res.ok) throw new Error(`Export failed: HTTP ${res.status}`);
       const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `ryuk-money.${format}`;
       download(name, res.headers.get("content-type") ?? "text/plain", await res.text());
     },
@@ -258,13 +349,6 @@ export function demoCoin(): CoinStore {
       }
       return { changed };
     },
-    exportFile: async (format, from, to) => {
-      const out = exportRows(from, to);
-      const cols = ["date", "time", "type", "amount", "merchant", "category", "invest_class", "channel", "account_last4", "balance", "note", "source"] as const;
-      const name = `ryuk-money-demo-${from ?? "start"}-to-${to ?? istToday()}.${format}`;
-      if (format === "json") return download(name, "application/json", JSON.stringify({ demo: true, rows: out }, null, 2));
-      const cell = (v: unknown) => { if (v == null) return ""; let s = String(v); if (/^[=+\-@]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-      download(name, "text/csv", [cols.join(","), ...out.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\r\n"));
-    },
+    exportFile: async (format, from, to) => downloadRows(exportRows(from, to), format, `ryuk-money-demo-${from ?? "start"}-to-${to ?? istToday()}.${format}`),
   };
 }

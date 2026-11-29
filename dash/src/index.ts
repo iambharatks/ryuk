@@ -7,7 +7,9 @@ import PAGE from "./page.html";
 import { addGoal, addPin, deleteGoal, deletePin, orderPins, editGoal, editPin, listGoals, listPins } from "./workspace";
 import { type BotRPC, addLibrary, addTask, deleteLibrary, deleteTask, editEntry, editLibrary, editTask, getPage, libraryProgress, serveFile, upload } from "./extra";
 import { type AuthEnv, type Who, crossSite, privateRoute, publicRoute, sessionFrom } from "./auth";
-import { addRule, addTxn, coinData, deleteAttempt, deleteRule, deleteTxn, editTxn, exportTxns, reclassify, setBudget } from "./coin";
+import { addRule, addTxn, coinData, deleteAttempt, deleteRule, deleteTxn, editTxn, exportTxns, fileMany, reclassify, setBudget } from "./coin";
+import { createVaultRow, getVault, plainRows, rewrapVault, sealRows } from "./vault-api";
+import { addExercise, deleteSet, editExercise, gymData, logSet } from "./gym";
 
 export interface Env extends AuthEnv {
   DB: D1Database;
@@ -30,7 +32,7 @@ const EDITABLE: Record<string, string[]> = {
   notes:    ["logged_at", "note_kind", "text"],
   messages: ["status"],
   pins:     ["kind", "title", "note", "image_url"],
-  finance_log: ["merchant", "type", "channel"],   // amounts and accounts come only from the SMS
+  finance_log: [],    // edited only through the Money view (/api/coin/*), which handles sealed rows
   health_log: [],     // read-only: comes from Apple Health
 };
 const NUMERIC = new Set(["sets", "reps", "weight_kg", "volume_kg", "rpe", "rest_sec", "duration_min", "distance_km",
@@ -44,8 +46,8 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 // explicit columns: the SMS hash and the raw health payload never leave the database
-const FINANCE_COLS = "id, date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, category, invest_class, note, created_at";
-const HEALTH_COLS = "id, date, steps, exercise_minutes, running_speed, walk_run_distance, heart_rate_avg, sleep_minutes, weight_kg, active_cal, stand_minutes, running_power, running_stride_length, created_at";
+const FINANCE_COLS = "id, date, time, type, amount, account_last4, merchant, balance, channel, raw_direction, date_in_sms, source, category, invest_class, note, enc, created_at";
+const HEALTH_COLS = "id, date, steps, exercise_minutes, running_speed, walk_run_distance, heart_rate_avg, sleep_minutes, weight_kg, active_cal, stand_minutes, running_power, running_stride_length, enc, created_at";
 const istDate = (iso: string) => new Date(Date.parse(iso) + 19800e3).toISOString().slice(0, 10);
 
 /** "7d", "30d", "12w", "3m" or a bare number of days -> days (1..3660). */
@@ -195,6 +197,19 @@ export default {
     if (url.pathname === "/api/coin/rules" && req.method === "DELETE") return deleteRule(env, await req.json());
     if (url.pathname === "/api/coin/budgets" && req.method === "PUT") return setBudget(env, await req.json());
     if (url.pathname === "/api/coin/reclassify" && req.method === "POST") return reclassify(env);
+    if (url.pathname === "/api/coin/txns" && req.method === "PATCH") return fileMany(env, await req.json());
+    // vault: encryption keys for money and health (the server only ever holds the public half)
+    if (url.pathname === "/api/vault" && req.method === "GET") return getVault(env);
+    if (url.pathname === "/api/vault" && req.method === "POST") return createVaultRow(env, await req.json());
+    if (url.pathname === "/api/vault/wrap" && req.method === "PUT") return rewrapVault(env, await req.json());
+    if (url.pathname === "/api/vault/plain" && req.method === "GET") return plainRows(env, url);
+    if (url.pathname === "/api/vault/seal-rows" && req.method === "POST") return sealRows(env, await req.json());
+    // gym: your exercise library and one-tap sets (no Gemini)
+    if (url.pathname === "/api/gym" && req.method === "GET") return gymData(env);
+    if (url.pathname === "/api/gym/exercise" && req.method === "POST") return addExercise(env, await req.json());
+    if (url.pathname === "/api/gym/exercise" && req.method === "PATCH") return editExercise(env, await req.json());
+    if (url.pathname === "/api/gym/set" && req.method === "POST") return logSet(env, await req.json());
+    if (url.pathname === "/api/gym/set" && req.method === "DELETE") return deleteSet(env, await req.json());
     if (url.pathname === "/api/row" && req.method === "PATCH") return editRow(env, await req.json());
     if (url.pathname === "/api/row" && req.method === "DELETE") return deleteRow(env, await req.json());
     if (url.pathname === "/api/pins" && req.method === "GET") return listPins(env);

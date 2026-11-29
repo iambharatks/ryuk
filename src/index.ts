@@ -4,7 +4,8 @@
  * Commands: /today  /undo  /retry
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { authOk, handleFinance, json } from "./ingest";
+import { authOk, handleFinance, json, recordFinance } from "./ingest";
+import { CATEGORIES } from "./classify";
 import { handleHealth } from "./health";
 import { type BatchLine, hhmm, isBatch, lineKey, parseBatch } from "./batch";
 
@@ -407,6 +408,7 @@ async function handleMessage(env: Env, msg: any) {
     return;
   }
 
+  if (await handleMoney(env, msg, text.trim())) return;   // bank messages: regex only, never Gemini, never stored as text
   if (await handleLive(env, msg, text.trim())) return;
 
   if (text === "/today") {
@@ -581,6 +583,80 @@ function react(env: Env, chatId: number | string, messageId: number, emoji = "�
   }).catch(() => undefined);
 }
 
+const categoryLabel = (c: string) => (CATEGORIES as Record<string, string>)[c] ?? c;
+
+// ---------- Money mode: bank messages pasted into Telegram go straight to the regex parser, never Gemini ----------
+// They are never stored as messages, never logged, deleted from the chat once read, and answered without amounts.
+const MONEY_IDLE_MS = 15 * 60e3;
+
+function deleteChatMessage(env: Env, chatId: number | string, messageId: number): Promise<boolean> {
+  return fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/deleteMessage`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+  }).then((r) => r.ok).catch(() => false);
+}
+
+async function moneyModeOn(env: Env): Promise<boolean> {
+  let row: { last_at: string } | null = null;
+  try { row = await env.DB.prepare(`SELECT last_at FROM chat_mode WHERE id = 1 AND mode = 'money'`).first<{ last_at: string }>(); }
+  catch { return false; }   // chat_mode not migrated yet
+  if (!row) return false;
+  if (Date.now() - Date.parse(row.last_at) <= MONEY_IDLE_MS) return true;
+  await env.DB.prepare(`DELETE FROM chat_mode WHERE id = 1`).run();
+  return false;
+}
+
+const moneyOff = (env: Env) => env.DB.prepare(`DELETE FROM chat_mode WHERE id = 1`).run().catch(() => undefined);
+
+/** Record one message's worth of bank text (one SMS, or several pasted with blank lines between) and delete it from the chat. */
+async function recordMoneyText(env: Env, chatId: number | string, messageId: number, text: string, atMs: number): Promise<string> {
+  let lines: string[];
+  try {
+    // several SMS pasted with blank lines between them are read one by one; otherwise the whole message is one SMS
+    const chunks = text.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+    const results = [];
+    for (const c of chunks.length > 1 ? chunks : [text]) results.push(await recordFinance(env, c, atMs));
+    lines = results.map((r) =>
+      r.status === "recorded" ? `💰 Saved${r.sealed ? " (encrypted)" : ""} · ${r.category ? categoryLabel(r.category) : "not filed yet"}`
+      : r.status === "recorded_attempt" ? `💳 Card attempt saved${r.sealed ? " (encrypted)" : ""}`
+      : r.status === "duplicate" ? "↺ Already saved earlier."
+      : "⚠ Couldn't read that as a bank message, so nothing was saved.");
+  } catch (e) {
+    lines = [`❌ Not saved: ${(e as Error).message.slice(0, 120)}`];
+  }
+  const gone = await deleteChatMessage(env, chatId, messageId);
+  lines.push(gone ? "🗑 Your message was deleted from this chat." : "⚠ I couldn't delete your message; please delete it yourself.");
+  return lines.join("\n");
+}
+
+/** Returns true if the message was handled by money mode (/money, /money <sms>, or any text while the mode is on). */
+async function handleMoney(env: Env, msg: any, text: string): Promise<boolean> {
+  const chatId = msg.chat.id;
+  const first = text.split(/\s+/)[0];
+  const cmd = first.toLowerCase().replace(/@\w+$/, "");
+  const atMs = msg.date * 1000;
+  if (cmd === "/money") {
+    const arg = text.slice(first.length).trim();
+    if (/^(off|stop|done)$/i.test(arg)) { await moneyOff(env); await send(env, chatId, "💰 Money mode off."); return true; }
+    if (arg) { await send(env, chatId, await recordMoneyText(env, chatId, msg.message_id, arg, atMs)); return true; }   // one-shot
+    const now = new Date().toISOString();
+    try {
+      await env.DB.prepare(`INSERT INTO chat_mode (id, mode, since, last_at) VALUES (1, 'money', ?, ?) ON CONFLICT(id) DO UPDATE SET mode = 'money', since = excluded.since, last_at = excluded.last_at`).bind(now, now).run();
+    } catch { await send(env, chatId, "Money mode needs the latest database update (migrations/008)."); return true; }
+    await send(env, chatId, "💰 Money mode on. Paste or forward bank messages here, one per message.\n" +
+      "Each is read by Ryuk's own parser (never Gemini), saved encrypted, and deleted from this chat. Replies never show amounts.\n" +
+      "/done to stop · ends by itself after 15 min of quiet");
+    return true;
+  }
+  if (!(await moneyModeOn(env))) return false;
+  if (cmd === "/done" || cmd === "/cancel") { await moneyOff(env); await send(env, chatId, "💰 Money mode off."); return true; }
+  if (text.startsWith("/")) { await moneyOff(env); await send(env, chatId, "💰 Money mode off."); return false; }   // any other command: leave the mode, then run it
+  await env.DB.prepare(`UPDATE chat_mode SET last_at = ? WHERE id = 1`).bind(new Date().toISOString()).run();
+  await send(env, chatId, await recordMoneyText(env, chatId, msg.message_id, text, atMs));
+  return true;
+}
+
 /** Returns true if the message was handled by gym mode. */
 async function handleLive(env: Env, msg: any, text: string): Promise<boolean> {
   const chatId = msg.chat.id;
@@ -723,7 +799,8 @@ export default {
       return new Response("ok");
     }
     // Process BEFORE answering Telegram (background work is cut off ~30 s after the response).
-    console.log(`msg ${msg.message_id}: ${String(msg.text ?? "").slice(0, 60)}`);
+    // never log message text: in /money mode it is a bank message
+    console.log(`msg ${msg.message_id}: ${String(msg.text ?? "").length} chars`);
     try {
       await handleMessage(env, msg);
       console.log(`msg ${msg.message_id}: done`);

@@ -7,6 +7,7 @@
  * Plain code only: health data never goes to Gemini, Telegram or the logs.
  */
 import { authOk, istDateTime, json } from "./ingest";
+import { AAD, seal, vaultPublicKey } from "./vault";
 
 export interface HealthEnv { DB: D1Database; HEALTH_KEY?: string }
 
@@ -102,6 +103,22 @@ export async function handleHealth(req: Request, env: HealthEnv): Promise<Respon
   if (!date) return json({ error: "bad date" }, 400);
   const vals = normalizeHealth(b);
   const cols = [...HEALTH_COLUMNS];
+
+  // With a vault: every value is sealed on its own, so a later sync can fill in fields without anyone
+  // reading the old ones (json_patch merges by field name). The raw payload is not kept at all.
+  const pub = await vaultPublicKey(env.DB);
+  if (pub) {
+    const sealed: Record<string, string> = {};
+    for (const c of cols) if (vals[c] != null) sealed[c] = await seal(pub, vals[c], AAD.health(date, c));
+    const n = Object.keys(sealed).length;
+    if (n) {
+      await env.DB.prepare(
+        `INSERT INTO health_log (date, enc) VALUES (?, ?)
+         ON CONFLICT(date) DO UPDATE SET enc = json_patch(COALESCE(health_log.enc, '{}'), excluded.enc), raw_json = NULL`,
+      ).bind(date, JSON.stringify(sealed)).run();
+    }
+    return json({ ok: true, status: n ? "recorded" : "ignored", date, fields: n, sealed: true });
+  }
 
   await env.DB.prepare(
     `INSERT INTO health_log (date, ${cols.join(", ")}, raw_json) VALUES (?, ${cols.map(() => "?").join(", ")}, ?)

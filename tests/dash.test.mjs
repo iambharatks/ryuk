@@ -506,6 +506,101 @@ r = await go("GET", "/api/data?days=1", undefined, { cookie: c1 });
 ok("sign out everywhere ends every session", r.status === 401);
 seedSession();
 
+
+// ---- gym: library + one-tap sets ----
+r = await call("GET", "/api/gym");
+ok("gym: library seeded (back, legs, shoulders)", r.status === 200 && r.body.exercises.length >= 27 && ["back", "legs", "shoulders"].every((g) => r.body.exercises.some((e) => e.muscle_group === g)), r.body.exercises?.length);
+const lat = r.body.exercises.find((e) => e.name === "Lat pulldown");
+r = await call("POST", "/api/gym/exercise", { name: "  Incline   dumbbell press ", muscle_group: "chest", equipment: "dumbbell", default_weight_kg: 18, default_reps: 10, goal_weight_kg: 26, goal_reps: 8 });
+ok("gym: add an exercise", r.status === 200 && r.body.exercise.name === "Incline dumbbell press" && r.body.exercise.goal_weight_kg === 26, r.body);
+r = await call("POST", "/api/gym/exercise", { name: "lat PULLDOWN", muscle_group: "back" });
+ok("gym: no duplicates (case-insensitive)", r.status === 409);
+r = await call("POST", "/api/gym/exercise", { name: "Thing", muscle_group: "elbows" });
+ok("gym: unknown muscle group refused", r.status === 400);
+const gymT0 = Date.now() - 10 * 60e3;
+r = await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 50, reps: 10, at: new Date(gymT0).toISOString() });
+const set1 = r.body.set;
+ok("gym: a set lands in strength, no Gemini", r.status === 200 && set1.exercise === "Lat pulldown" && set1.weight_kg === 50 && set1.reps === 10 && set1.volume_kg === 500 && set1.muscle_group === "back", r.body);
+ok("gym: …with a notebook line", q(`SELECT text, model FROM messages WHERE id = ${set1.message_id}`)[0]?.text === "Lat pulldown 50kg × 10");
+r = await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 55, reps: 8, at: new Date(gymT0 + 150e3).toISOString() });
+ok("gym: rest time from the previous set", r.body.set.rest_sec === 150, r.body.set);
+ok("gym: next time starts from the last weight and reps", q(`SELECT default_weight_kg w, default_reps r FROM exercises WHERE id = ${lat.id}`)[0].w === 55);
+r = await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 50, reps: 0 });
+ok("gym: zero reps refused", r.status === 400);
+r = await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 50, reps: 10, at: "2001-01-01T00:00:00Z" });
+ok("gym: a time weeks ago refused", r.status === 400);
+r = await call("GET", "/api/gym");
+ok("gym: today's sets listed", r.body.today.filter((s) => s.exercise === "Lat pulldown").length === 2, r.body.today);
+r = await call("DELETE", "/api/gym/set", { id: set1.id });
+ok("gym: delete a set and its notebook line", r.status === 200 && !q(`SELECT 1 FROM strength WHERE id = ${set1.id}`).length && !q(`SELECT 1 FROM messages WHERE id = ${set1.message_id}`).length);
+r = await call("PATCH", "/api/gym/exercise", { id: lat.id, archived: true, goal_weight_kg: 70 });
+ok("gym: archive + goal", r.body.exercise.archived === 1 && r.body.exercise.goal_weight_kg === 70);
+r = await call("GET", "/api/gym", undefined, {}, "");
+ok("gym needs a sign-in", r.status === 401);
+
+// ---- vault: money and health readable only with the owner's key ----
+const V = await import("../.wrangler/lib/vault.js");
+r = await call("GET", "/api/vault");
+ok("vault: none yet, readable rows counted", r.status === 200 && r.body.exists === false && r.body.plaintext.finance > 0, r.body);
+const plainBefore = r.body.plaintext;
+const vlt = await V.createVault("my vault passphrase, long", 100000);
+r = await call("POST", "/api/vault", { public_key: "AAAA", wrapped_pass: vlt.record.wrapped_pass, wrapped_recovery: vlt.record.wrapped_recovery });
+ok("vault: a bad public key is refused", r.status === 400);
+r = await call("POST", "/api/vault", { ...vlt.record, wrapped_pass: JSON.stringify({ ...JSON.parse(vlt.record.wrapped_pass), iter: 1000 }) });
+ok("vault: a weak passphrase stretch (<100k) is refused", r.status === 400);
+r = await call("POST", "/api/vault", vlt.record);
+ok("vault: created", r.status === 200, r.body);
+const other = await V.createVault("someone else's passphrase", 100000);
+r = await call("POST", "/api/vault", other.record);
+ok("vault: a second vault can't replace yours", r.status === 409 && q("SELECT public_key FROM vault")[0].public_key === vlt.record.public_key);
+r = await call("GET", "/api/vault");
+ok("vault: only the public key and wrapped copies are stored", r.body.exists && r.body.public_key === vlt.record.public_key && !JSON.stringify(q("SELECT * FROM vault")).includes("my vault passphrase"));
+const unlocked = await V.unlockWithPassphrase({ ...r.body }, "my vault passphrase, long");
+
+// seal the older rows the way the browser does
+r = await call("GET", "/api/vault/plain?table=finance_log&limit=200");
+const plainFin = r.body.rows;
+ok("vault: older readable rows handed out for sealing", plainFin.length === plainBefore.finance, plainFin.length);
+const sealedFin = await Promise.all(plainFin.map(async (row) => ({ id: row.id, enc: await V.seal(vlt.record.public_key, { amount: row.amount, account_last4: row.account_last4, merchant: row.merchant, balance: row.balance, raw_direction: row.raw_direction, date_in_sms: row.date_in_sms, note: row.note }, V.AAD.finance) })));
+r = await call("POST", "/api/vault/seal-rows", { table: "finance_log", rows: sealedFin });
+ok("vault: older rows sealed, readable copies blanked", r.status === 200 && r.body.left.finance === 0 && q("SELECT COUNT(*) n FROM finance_log WHERE merchant IS NOT NULL OR amount != 0")[0].n === 0, r.body);
+r = await call("POST", "/api/vault/seal-rows", { table: "finance_log", rows: [{ id: plainFin[0].id, enc: "not-an-envelope" }] });
+ok("vault: junk instead of an envelope refused", r.status === 400);
+const back = await V.open(unlocked, vlt.record.public_key, q(`SELECT enc FROM finance_log WHERE id = ${plainFin[0].id}`)[0].enc, V.AAD.finance);
+ok("vault: a sealed older row opens with your key", back.amount === plainFin[0].amount && back.merchant === plainFin[0].merchant, back);
+
+r = await call("POST", "/api/coin/txn", { date: today, type: "debit", amount: 99, merchant: "Barber", channel: "cash" });
+ok("vault on: a readable amount is refused", r.status === 400 && /sealed/.test(r.body.error), r.body);
+const enc = await V.seal(vlt.record.public_key, { amount: 420, merchant: "Chai point", account_last4: "", note: "with Ravi" }, V.AAD.finance);
+r = await call("POST", "/api/coin/txn", { date: today, type: "debit", channel: "cash", category: "food", category_src: "auto", enc });
+const sealedTxn = r.body.row;
+ok("vault on: a sealed hand-added row is stored as-is", r.status === 200 && sealedTxn.enc === enc && sealedTxn.amount === 0 && sealedTxn.merchant === null && sealedTxn.category_src === "auto", r.body);
+r = await call("PATCH", "/api/coin/txn", { id: sealedTxn.id, merchant: "Chai Point HSR" });
+ok("vault on: a readable merchant edit is refused", r.status === 400);
+const enc2 = await V.seal(vlt.record.public_key, { amount: 420, merchant: "Chai Point HSR", account_last4: "", note: null }, V.AAD.finance);
+r = await call("PATCH", "/api/coin/txn", { id: sealedTxn.id, enc: enc2, category: "food" });
+ok("vault on: a sealed edit replaces the envelope", r.status === 200 && r.body.row.enc === enc2 && r.body.row.category_src === "manual", r.body);
+r = await call("PATCH", "/api/coin/txns", { updates: [{ id: sealedTxn.id, category: "shopping", src: "rule" }, { id: plainFin[0].id, category: "investment", invest_class: "gold", src: "rule" }] });
+ok("vault on: bulk filing never overrides a row you filed by hand", r.status === 200 && q(`SELECT category FROM finance_log WHERE id = ${sealedTxn.id}`)[0].category === "food" && q(`SELECT invest_class FROM finance_log WHERE id = ${plainFin[0].id}`)[0].invest_class === "gold", r.body);
+r = await call("PATCH", "/api/coin/txns", { updates: [{ id: sealedTxn.id, category: "bogus" }] });
+ok("vault on: bulk filing validates categories", r.status === 400);
+ex = await dash.fetch(new Request(`https://dash.test/api/coin/export?format=csv`, { headers: { cookie: SIGNED_IN } }), env);
+ok("vault on: export is built in the browser, not here", ex.status === 409);
+r = await call("POST", "/api/coin/reclassify");
+ok("vault on: server re-filing leaves sealed rows alone", r.status === 200 && q(`SELECT category FROM finance_log WHERE id = ${sealedTxn.id}`)[0].category === "food");
+r = await call("GET", "/api/coin");
+ok("vault on: Money returns every row with its envelope", r.body.rows.every((x) => V.isSealed(x.enc)) && r.body.rows.length === q("SELECT COUNT(*) n FROM finance_log")[0].n, r.body.rows.length);
+
+const newPass = await V.rewrapPassphrase(vlt.record, { recovery: vlt.recovery }, "a new passphrase for later", 100000);
+r = await call("PUT", "/api/vault/wrap", { wrapped_pass: newPass });
+ok("vault: change the passphrase (keys unchanged)", r.status === 200 && q("SELECT public_key FROM vault")[0].public_key === vlt.record.public_key);
+const relock = await V.unlockWithPassphrase({ ...vlt.record, wrapped_pass: q("SELECT wrapped_pass FROM vault")[0].wrapped_pass }, "a new passphrase for later");
+ok("vault: the new passphrase opens old data", (await V.open(relock, vlt.record.public_key, enc2, V.AAD.finance)).merchant === "Chai Point HSR");
+r = await call("GET", "/api/vault", undefined, {}, "");
+ok("vault needs a sign-in", r.status === 401);
+r = await call("POST", "/api/vault/seal-rows", { table: "finance_log", rows: [] }, { origin: "https://evil.example" });
+ok("vault: cross-site writes refused", r.status === 403);
+
 const noFiles = { ...env, FILES: undefined };
 const r2 = await dash.fetch(new Request("https://dash.test/api/upload", { method: "POST", headers: { cookie: SIGNED_IN, "content-type": "image/png" }, body: "x" }), noFiles);
 ok("no bucket -> clear 501", r2.status === 501);

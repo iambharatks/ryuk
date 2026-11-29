@@ -15,9 +15,12 @@ import { Coin } from "./components/Coin";
 import { apiCoin, demoCoin } from "./coin";
 import { Keys } from "./components/Keys";
 import { watchSession } from "./auth";
+import { Health } from "./components/Health";
+import { apiGym, demoGym } from "./gym";
+import { useVault, vault } from "./vault";
 
-const VIEWS = ["Gaze", "Page", "Shelf", "Notebook", "Money", "Ledger", "Eyes"] as const;
-const VIEW_LABEL: Record<string, string> = { Gaze: "Gaze", Page: "Page", Shelf: "Shelf", Notebook: "Notebook", Money: "Money", Ledger: "Ledger", Eyes: "Eyes" };
+const VIEWS = ["Gaze", "Page", "Health", "Shelf", "Notebook", "Money", "Ledger", "Eyes"] as const;
+const VIEW_LABEL: Record<string, string> = { Gaze: "Gaze", Page: "Page", Health: "Health", Shelf: "Shelf", Notebook: "Notebook", Money: "Money", Ledger: "Ledger", Eyes: "Eyes" };
 type View = (typeof VIEWS)[number];
 
 // Demo data only on ?demo or when opened from a local file / localhost (never silently in production).
@@ -46,15 +49,24 @@ export default function App() {
   const uploads = !!(data as any)?.uploads;
   const store = useMemo(() => demoS ?? apiStore(uploads), [demoS, uploads]);
   const coin = useMemo(() => (DEMO ? demoCoin() : apiCoin()), []);
+  const gym = useMemo(() => (DEMO ? demoGym() : apiGym()), []);
+  const vs = useVault();
   const flash = (m: string) => { setToast(m); setTimeout(() => setToast(""), 2200); };
 
   const load = useCallback(async () => {
     setState("loading");
     if (DEMO) { setData(demoData()); setState("synced"); return; }
-    try { setData(await fetchData(days)); setState("synced"); }
+    try {
+      let d = await fetchData(days);
+      // money and health rows may be sealed: open them here when the vault is unlocked (never on the server)
+      await vault.ready();
+      if (vault.unlocked) d = { ...d, finance_log: await Promise.all((d.finance_log ?? []).map((r) => vault.openFinance(r))), health_log: await Promise.all((d.health_log ?? []).map((r) => vault.openHealth(r))) };
+      setData(d); setState("synced");
+    }
     catch (e) { setErr((e as Error).message); setState("error"); }
   }, [days]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (!DEMO && (vs.status === "unlocked" || vs.status === "locked")) load(); }, [vs.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { try { history.replaceState(null, "", "#" + view.toLowerCase() + location.search); } catch { /* sandboxed previews */ } }, [view]);
   useEffect(() => {
@@ -157,25 +169,26 @@ export default function App() {
           <div>
             <p className="eyebrow">{greet}, {OWNER.name} · {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" })}</p>
             <h1 key={view} className="ink-write mt-1.5 font-serif text-[32px] leading-[1.02] text-ink md:text-[48px]">
-              {view === "Gaze" ? <>Everything is <em className="written-glow text-apple/90">written.</em></> : view === "Notebook" ? <>The notebook, <em className="text-slate">page by page</em></> : view === "Ledger" ? <>The ledger</> : view === "Money" ? <>The ledger <em className="text-slate">of coin</em></> : view === "Page" ? <>Write it <em className="text-slate">as it happens</em></> : view === "Shelf" ? <>The <em className="text-slate">shelf</em></> : <>Shinigami <em className="text-slate">eyes</em></>}
+              {view === "Gaze" ? <>Everything is <em className="written-glow text-apple/90">written.</em></> : view === "Notebook" ? <>The notebook, <em className="text-slate">page by page</em></> : view === "Ledger" ? <>The ledger</> : view === "Money" ? <>The ledger <em className="text-slate">of coin</em></> : view === "Health" ? <>The body, <em className="text-slate">kept</em></> : view === "Page" ? <>Write it <em className="text-slate">as it happens</em></> : view === "Shelf" ? <>The <em className="text-slate">shelf</em></> : <>Shinigami <em className="text-slate">eyes</em></>}
             </h1>
           </div>
           {view === "Gaze" && <div className="hidden xl:block"><RuleOfTheNote /></div>}
         </div>
         <div className="ink-stroke" aria-hidden="true" />
-        {state === "error" && !data && view !== "Page" && view !== "Shelf" && view !== "Money" && (
+        {state === "error" && !data && view !== "Page" && view !== "Shelf" && view !== "Money" && view !== "Health" && (
           <div className="card p-10 text-center">
             <Watcher size={80} className="mx-auto mb-4" /><p className="font-serif text-2xl text-ink">The notebook could not be reached.</p>
             <p className="mt-2 font-mono text-xs text-slate">{err}</p>
             <button className="btn mt-6" onClick={load}><RefreshCw size={14} />Try again</button>
           </div>
         )}
-        {!data && state === "loading" && view !== "Page" && view !== "Shelf" && view !== "Money" && <div className="grid gap-5 md:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="card h-[420px] animate-pulse" />)}</div>}
+        {!data && state === "loading" && view !== "Page" && view !== "Shelf" && view !== "Money" && view !== "Health" && <div className="grid gap-5 md:grid-cols-3">{[0, 1, 2].map((i) => <div key={i} className="card h-[420px] animate-pulse" />)}</div>}
         <div key={view} className="view-fade">
         {data && view === "Gaze" && <Overview data={data} store={store} onAddPin={onAddPin} onDeletePin={onDeletePin} onOrderPins={onOrderPins} opening={opening} onOpenNotebook={openNotebook} notebookStats={notebookStats} demo={DEMO} />}
-        {view === "Page" && <DeathPage store={store} write={write} onChanged={() => { if (!DEMO) load(); }} onApple={() => setApple((n) => n + 1)} />}
+        {view === "Page" && <DeathPage store={store} gym={gym} write={write} onChanged={() => { if (!DEMO) load(); }} onApple={() => setApple((n) => n + 1)} />}
         {view === "Shelf" && <Shelf store={store} onChanged={() => { if (!DEMO) load(); }} />}
         {view === "Money" && <Coin store={coin} />}
+        {view === "Health" && <Health data={data} gym={gym} />}
         {data && view === "Notebook" && <ChronicleView data={data} />}
         {data && view === "Ledger" && <VaultView data={data} onEdit={onEdit} onDelete={onDelete} />}
         {data && view === "Eyes" && <TelemetryView data={data} days={days} setDays={setDays} onOpenEyes={() => setEyesOpen(true)} />}

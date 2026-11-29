@@ -137,6 +137,7 @@ path lives in exactly one place.
 - **Sessions:** 256-bit random token in a `__Host-` cookie (`Secure`, `HttpOnly`, `SameSite=Lax`); only its SHA-256 is stored; 30 days idle,
   90 days absolute; writes from another origin are refused; CSP with a per-request nonce on the login page; `frame-ancestors 'none'`.
 - Full design, threat model and recovery: **[docs/AUTH.md](docs/AUTH.md)**.
+- **Encryption at rest:** money and health values are sealed with a key only the owner can unlock (ECDH P-256 + HKDF + AES-256-GCM, passphrase-wrapped private key). See **[docs/SECURITY.md](docs/SECURITY.md)**.
 </details>
 
 <details>
@@ -268,6 +269,8 @@ the app; only `ios-app/` changes need Xcode. A free Apple ID re-signs every 7 da
 | Telegram, batch | Paste many lines; `18:02 bench 60x10`, `6:40 pm squat 80x5`; optional date header (`24/11`, `yesterday`, `kal`) |
 | Page | Type a line, Enter. `[]` for an intention. Tap a line to fix its words or time. ← → or swipe turns pages |
 | Money | Tap a transaction to file it, mark it as an investment, or "always file this merchant like this" |
+| Telegram, money | `/money` then paste bank SMS: parsed by regex (never Gemini), saved encrypted, deleted from the chat; `/done` to stop |
+| Health | Tap an exercise → weight and reps steppers → **Log set** (rest timed, no AI); or the **set** button on today's Page |
 | Nightly | 22:00 IST: a summary of the day in Telegram (no money details) |
 
 ## Tests

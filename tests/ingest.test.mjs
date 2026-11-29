@@ -213,7 +213,7 @@ await tg("/money");
 ok("money: mode on", /Money mode on/.test(telegram.at(-1)), telegram.at(-1));
 const TG_SMS = "ICICI Bank Acct XX4821 debited for Rs 318.00 on 29-Nov-26; ZOMATO credited. UPI:123456789012.";
 let id1 = await tg(TG_SMS);
-eq("money: recorded, sealed, filed — reply has no amount or merchant", [/Saved \(encrypted\) · Food & dining/.test(telegram.at(-1)), /318|ZOMATO|4821/.test(telegram.at(-1))], [true, false]);
+eq("money: recorded, sealed, filed — reply has no amount or merchant", [/Saved \(encrypted\) · 2026-11-29 · Food & dining/.test(telegram.at(-1)), /318|ZOMATO|4821/.test(telegram.at(-1))], [true, false]);
 ok("money: your message is deleted from the chat", deleted.includes(id1) && /deleted from this chat/.test(telegram.at(-1)), deleted);
 eq("money: stored once, never as a chat message, never sent to Gemini",
   [q("SELECT COUNT(*) n FROM finance_log")[0].n - finBefore, q("SELECT COUNT(*) n FROM messages")[0].n - msgsBefore, gemini - geminiBefore], [1, 0, 0]);
@@ -221,7 +221,7 @@ ok("money: the bank text never reaches the logs", !logs.some((l) => /ZOMATO|318|
 let id2 = await tg("lunch was great today");
 eq("money: non-bank text in money mode is not saved, not sent to Gemini, still deleted", [/Couldn't read that/.test(telegram.at(-1)), gemini - geminiBefore, deleted.includes(id2)], [true, 0, true]);
 await tg(`${TG_SMS}\n\nICICI Bank Acct XX4821 debited for Rs 95.00 on 29-Nov-26; BLINKIT credited. UPI:123456789012.`);
-eq("money: two SMS pasted with a blank line → both read", (telegram.at(-1).match(/^/gm) || []).length >= 3 && /Already saved/.test(telegram.at(-1)) && /Saved \(encrypted\) · Groceries/.test(telegram.at(-1)), true);
+eq("money: two SMS pasted with a blank line → both read", (telegram.at(-1).match(/^/gm) || []).length >= 3 && /Already saved/.test(telegram.at(-1)) && /Saved \(encrypted\) · 2026-11-29 · Groceries/.test(telegram.at(-1)), true);
 await tg("/done");
 ok("money: /done turns it off", /Money mode off/.test(telegram.at(-1)));
 await tg("/money " + TG_SMS);
@@ -230,6 +230,35 @@ await tg("/money");
 sq.prepare(`UPDATE chat_mode SET last_at = ?`).run(new Date(Date.now() - 16 * 60e3).toISOString());
 await tg("bench 3x10 60");
 ok("money: after 15 quiet minutes the mode ends and normal logging resumes", gemini - geminiBefore === 1 && !q("SELECT 1 FROM chat_mode").length);
+// ---------------- the date comes from the SMS itself ----------------
+const { smsDate } = await import("../.wrangler/finance-test.mjs");
+const REF = Date.parse("2026-11-29T10:00:00+05:30");
+eq("date: 28-Nov-26", smsDate("28-Nov-26", REF), "2026-11-28");
+eq("date: 28/Nov/2026", smsDate("28/Nov/2026", REF), "2026-11-28");
+eq("date: 28/11/26 (day first)", smsDate("28/11/26", REF), "2026-11-28");
+eq("date: 05-12-2026 in the future is refused", smsDate("05-12-2026", REF), null);
+eq("date: '28-Dec' with no year, read in January, is last December", smsDate("28-Dec", Date.parse("2027-01-03T10:00:00+05:30")), "2026-12-28");
+eq("date: 31-Feb is refused", smsDate("31-Feb-26", REF), null);
+eq("date: junk is refused", smsDate("yesterday", REF), null);
+
+// Telegram: a paste days later keeps each SMS's own date, with no time
+const before2 = q("SELECT COUNT(*) n FROM finance_log")[0].n;
+await tg("/money");
+await tg("ICICI Bank Acct XX4821 debited for Rs 210.00 on 21-Nov-26; CHAI POINT credited. UPI:123456789012.\n\nICICI Bank Acct XX4821 debited for Rs 99.00 on 24-Nov-26; RAPIDO credited. UPI:123456789012.");
+const pasted = q("SELECT date, time FROM finance_log ORDER BY id DESC LIMIT 2").reverse();
+eq("telegram paste: each SMS keeps its own date, time left empty", [q("SELECT COUNT(*) n FROM finance_log")[0].n - before2, pasted], [2, [{ date: "2026-11-21", time: null }, { date: "2026-11-24", time: null }]]);
+ok("telegram paste: the reply shows the dates, never the amounts", /2026-11-21/.test(telegram.at(-1)) && /2026-11-24/.test(telegram.at(-1)) && !/210|99\.00|CHAI|RAPIDO/.test(telegram.at(-1)), telegram.at(-1));
+await tg("/done");
+
+// iPhone Shortcut: fires as the SMS arrives, so its time is kept on the same day…
+r = await post("/ingest/finance", "ik", { text: "ICICI Bank Acct XX4821 debited for Rs 40.00 on 29-Nov-26; TEA STALL credited. UPI:123456789012.", at: "2026-11-29T08:15:00+05:30" });
+eq("shortcut: same day → SMS date and the arrival time", [r.body.date, r.body.time], ["2026-11-29", "08:15"]);
+// …but a late sync of an older SMS takes the SMS date and no time
+r = await post("/ingest/finance", "ik", { text: "ICICI Bank Acct XX4821 debited for Rs 60.00 on 26-Nov-26; BAKERY credited. UPI:123456789012.", at: "2026-11-29T08:20:00+05:30" });
+eq("shortcut: older SMS synced late → SMS date, no time", [r.body.date, r.body.time], ["2026-11-26", null]);
+// no date in the message at all (card OTP) → the arrival date and time
+r = await post("/ingest/finance", "ik", { text: "556677 is One-Time Password for INR 499.00 transaction towards NETFLIX using ICICI Bank Credit Card XX7000. OTPs are SECRET.", at: "2026-11-29T08:25:00+05:30" });
+eq("no date in the SMS → arrival date and time", q("SELECT date, time FROM card_attempts ORDER BY id DESC LIMIT 1")[0], { date: "2026-11-29", time: "08:25" });
 console.log = baseLog;
 globalThis.fetch = baseFetch;
 

@@ -14,7 +14,7 @@
  *
  * recordFinance() is the one path every bank message takes, from the Shortcut or from Telegram's /money mode.
  */
-import { parseBankSMS, parseCardAttempt } from "./finance";
+import { parseBankSMS, parseCardAttempt, smsDate } from "./finance";
 import { classify, type Rule } from "./classify";
 import { maskPII } from "./privacy";
 import { AAD, seal, vaultPublicKey } from "./vault";
@@ -59,17 +59,28 @@ async function smsHash(text: string, key: string): Promise<string> {
 export type FinanceResult = {
   status: "recorded" | "recorded_attempt" | "duplicate" | "ignored";
   type?: string; amount?: number; currency?: string; merchant?: string | null; category?: string | null; sealed?: boolean;
+  date?: string; time?: string | null;
 };
 
-/** Parse, dedupe, file, mask, seal and store one bank message. Never sends anything anywhere. */
-export async function recordFinance(env: IngestEnv, text: string, atMs: number): Promise<FinanceResult> {
+/**
+ * Parse, dedupe, file, mask, seal and store one bank message. Never sends anything anywhere.
+ *
+ * When it happened: the date the bank wrote in the SMS wins. `atMs` (when the message reached us) is only a fallback.
+ *   receivedNow = true  (iPhone Shortcut: fires as the SMS arrives) → its time is kept when it's the same day as the SMS date
+ *   receivedNow = false (Telegram: a paste or forward, maybe days later) → no time unless the SMS states one
+ * With no readable date in the SMS, both date and time come from `atMs`.
+ */
+export async function recordFinance(env: IngestEnv, text: string, atMs: number, opts: { receivedNow?: boolean } = {}): Promise<FinanceResult> {
   if (!env.INGEST_KEY) throw new Error("INGEST_KEY not configured");
   const parsed = parseBankSMS(text);
   const attempt = parsed ? null : parseCardAttempt(text);
   if (!parsed && !attempt) return { status: "ignored" };
 
   const hash = await smsHash(text, env.INGEST_KEY);
-  const { date, time } = istDateTime(atMs);
+  const got = istDateTime(atMs);
+  const stated = parsed ? smsDate(parsed.date_in_sms, atMs) : null;
+  const date = stated ?? got.date;
+  const time = !stated ? got.time : opts.receivedNow && stated === got.date ? got.time : null;
   const pub = await vaultPublicKey(env.DB);
 
   if (attempt) {
@@ -121,7 +132,7 @@ export async function recordFinance(env: IngestEnv, text: string, atMs: number):
       ).bind(date, time, p.type, p.amount, p.account_last4, merchant, p.balance, p.channel, p.raw_direction, p.date_in_sms, hash).run();
     }
   }
-  return { status: "recorded", type: p.type, amount: p.amount, merchant, category: filed?.category ?? null, sealed: !!pub };
+  return { status: "recorded", type: p.type, amount: p.amount, merchant, category: filed?.category ?? null, sealed: !!pub, date, time };
 }
 
 /** The detail-free Telegram ping: no amount, merchant or account, ever. */
@@ -148,7 +159,7 @@ export async function handleFinance(req: Request, env: IngestEnv): Promise<Respo
   if (!text) return json({ error: "empty text" }, 400);
 
   const atMs = at && !Number.isNaN(Date.parse(at)) ? Date.parse(at) : Date.now();
-  const r = await recordFinance(env, text, atMs);
+  const r = await recordFinance(env, text, atMs, { receivedNow: true });
   if (r.status === "recorded") await financePing(env);
   // the reply goes only to your own Shortcut; nothing is logged
   return json({ ok: true, ...r });

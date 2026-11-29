@@ -35,6 +35,32 @@ const ICICI_CC_OTP = /\bOne[- ]Time\s+Password\s+for\s+([A-Z]{3}|Rs\.?|₹)\s?([
 
 const toAmount = (s: string) => Number(s.replace(/,/g, ""));
 
+const MONTHS: Record<string, number> = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+
+/**
+ * The transaction date as the bank wrote it → "YYYY-MM-DD", or null if it can't be read safely.
+ *   "28-Nov-26", "28/Nov/2026", "28-Nov" (year inferred), "28/11/26", "28-11-2026"
+ * Day first (Indian banks). A date with no year takes the most recent such date not after `refMs`;
+ * a date that would be in the future (beyond tomorrow, for time zones) is refused.
+ */
+export function smsDate(raw: string | null | undefined, refMs = Date.now()): string | null {
+  const s = String(raw ?? "").trim().toLowerCase();
+  const m = s.match(/^(\d{1,2})[\/\-. ]([a-z]{3,9}|\d{1,2})(?:[\/\-. ]?(\d{2,4}))?$/);
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = /^\d+$/.test(m[2]) ? Number(m[2]) : MONTHS[m[2].slice(0, m[2] === "sept" ? 4 : 3)] ?? MONTHS[m[2]];
+  if (!month || month > 12 || day < 1 || day > 31) return null;
+  const ref = new Date(refMs + 19800e3);   // IST
+  const refYear = ref.getUTCFullYear();
+  let year = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : refYear;
+  const iso = (y: number) => `${y}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const valid = (y: number) => { const d = new Date(`${iso(y)}T00:00:00Z`); return d.getUTCMonth() + 1 === month && d.getUTCDate() === day; };
+  const tomorrow = new Date(refMs + 19800e3 + 86400e3).toISOString().slice(0, 10);
+  if (!m[3] && iso(year) > tomorrow) year -= 1;         // "28-Dec" read in January means last December
+  if (!valid(year) || iso(year) > tomorrow || year < 2000) return null;
+  return iso(year);
+}
+
 const cleanMerchant = (raw: string, maxLen = 50) => raw
   .replace(/\d{6,}/g, "")              // long digit runs could be account/ref numbers: never kept
   .replace(/[\s.,;:\-]+$/, "")

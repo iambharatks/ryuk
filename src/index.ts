@@ -616,9 +616,10 @@ async function recordMoneyText(env: Env, chatId: number | string, messageId: num
     // several SMS pasted with blank lines between them are read one by one; otherwise the whole message is one SMS
     const chunks = text.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean).slice(0, 20);
     const results = [];
-    for (const c of chunks.length > 1 ? chunks : [text]) results.push(await recordFinance(env, c, atMs));
+    // pasted or forwarded, maybe days later: the date comes from each SMS, and no time unless the SMS states one
+    for (const c of chunks.length > 1 ? chunks : [text]) results.push(await recordFinance(env, c, atMs, { receivedNow: false }));
     lines = results.map((r) =>
-      r.status === "recorded" ? `💰 Saved${r.sealed ? " (encrypted)" : ""} · ${r.category ? categoryLabel(r.category) : "not filed yet"}`
+      r.status === "recorded" ? `💰 Saved${r.sealed ? " (encrypted)" : ""} · ${r.date ?? ""}${r.time ? ` ${r.time}` : ""} · ${r.category ? categoryLabel(r.category) : "not filed yet"}`
       : r.status === "recorded_attempt" ? `💳 Card attempt saved${r.sealed ? " (encrypted)" : ""}`
       : r.status === "duplicate" ? "↺ Already saved earlier."
       : "⚠ Couldn't read that as a bank message, so nothing was saved.");

@@ -147,12 +147,15 @@ export default function App() {
               className="group flex h-9 items-center justify-center rounded-full border border-apple/40 px-2.5 transition hover:border-apple hover:bg-apple/10">
               <ShinigamiEye size={15} />
             </button>
-            <button onClick={load} aria-label="Refresh" className="hidden rounded-full p-2 text-slate transition hover:text-ink sm:block">
+            {/* reload the whole page: newest data AND the newest deployed version (in the iOS app too). The session cookie,
+                and a vault key kept on this device, survive it, so there's no sign-in or unlock again. */}
+            <button onClick={() => { setState("loading"); location.reload(); }} aria-label="Refresh (latest data and version)" title="Refresh"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-hairline text-slate transition hover:border-hover hover:text-ink">
               <RefreshCw size={14} className={state === "loading" ? "animate-spin" : ""} />
             </button>
-            <span className="flex items-center gap-2 whitespace-nowrap rounded-full border border-hairline bg-canvas/60 px-3 py-1.5 font-mono text-[9.5px] uppercase tracking-[0.2em] text-slate">
+            <span className="flex items-center gap-2 whitespace-nowrap rounded-full border border-hairline bg-canvas/60 px-2.5 py-2 font-mono text-[9.5px] uppercase tracking-[0.2em] text-slate sm:px-3 sm:py-1.5">
               {state === "error" ? <span className="h-2 w-2 rounded-full bg-slate-dim" /> : <LiveDot />}
-              <span className="hidden lg:inline">RYUK // OBSERVING •</span> {status}
+              <span className="hidden lg:inline">RYUK // OBSERVING •</span> <span className="hidden sm:inline">{status}</span>
             </span>
           </div>
         </div>

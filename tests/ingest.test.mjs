@@ -259,6 +259,26 @@ eq("shortcut: older SMS synced late → SMS date, no time", [r.body.date, r.body
 // no date in the message at all (card OTP) → the arrival date and time
 r = await post("/ingest/finance", "ik", { text: "556677 is One-Time Password for INR 499.00 transaction towards NETFLIX using ICICI Bank Credit Card XX7000. OTPs are SECRET.", at: "2026-11-29T08:25:00+05:30" });
 eq("no date in the SMS → arrival date and time", q("SELECT date, time FROM card_attempts ORDER BY id DESC LIMIT 1")[0], { date: "2026-11-29", time: "08:25" });
+// ---------------- bulk pastes: numbered, bulleted, or run together ----------------
+const { splitBulk } = await import("../.wrangler/finance-test.mjs");
+const D1 = "ICICI Bank Acct XX4821 debited for Rs 11.00 on 20-Nov-26; ONE credited. UPI:123456789012.";
+const D2 = "ICICI Bank Acct XX4821 debited for Rs 22.00 on 22-Nov-26; TWO credited. UPI:123456789012.";
+const D3 = "ICICI Bank Acct XX4821 debited for Rs 33.00 on 23-Nov-26; THREE credited. UPI:123456789012.";
+eq("bulk: numbered 1. 2. 3.", splitBulk(`1. ${D1}\n2. ${D2}\n3. ${D3}`), [D1, D2, D3]);
+eq("bulk: 1) 2) and bullets", splitBulk(`1) ${D1}\n• ${D2}\n- ${D3}`), [D1, D2, D3]);
+eq("bulk: blank lines", splitBulk(`${D1}\n\n${D2}`), [D1, D2]);
+eq("bulk: two SMS run together on one line", splitBulk(`${D1} ${D2}`), [D1, D2]);
+eq("bulk: one SMS wrapped over two lines stays one", splitBulk("ICICI Bank Acct XX4821 debited for Rs 11.00 on 20-Nov-26;\nONE credited. UPI:123456789012."), ["ICICI Bank Acct XX4821 debited for Rs 11.00 on 20-Nov-26; ONE credited. UPI:123456789012."]);
+eq("bulk: an OTP's leading code isn't taken for a list number", splitBulk("1. 556677 is One-Time Password for INR 499.00 transaction towards NETFLIX using ICICI Bank Credit Card XX7000."), ["556677 is One-Time Password for INR 499.00 transaction towards NETFLIX using ICICI Bank Credit Card XX7000."]);
+
+const before3 = q("SELECT COUNT(*) n FROM finance_log")[0].n;
+await tg("/money");
+await tg(`Today's backlog:\n1. ${D1}\n2. ${D2}\n3. ${D3}`);
+const listed = q("SELECT date, time FROM finance_log ORDER BY id DESC LIMIT 3").reverse();
+eq("telegram numbered paste: three rows, each on its own date, no time",
+  [q("SELECT COUNT(*) n FROM finance_log")[0].n - before3, listed], [3, [{ date: "2026-11-20", time: null }, { date: "2026-11-22", time: null }, { date: "2026-11-23", time: null }]]);
+ok("telegram numbered paste: the heading line is reported as not a bank SMS, nothing else lost", (telegram.at(-1).match(/Saved/g) || []).length === 3, telegram.at(-1));
+await tg("/done");
 console.log = baseLog;
 globalThis.fetch = baseFetch;
 

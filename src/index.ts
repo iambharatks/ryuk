@@ -6,6 +6,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { authOk, handleFinance, json, recordFinance } from "./ingest";
 import { CATEGORIES } from "./classify";
+import { splitBulk } from "./finance";
 import { handleHealth } from "./health";
 import { type BatchLine, hhmm, isBatch, lineKey, parseBatch } from "./batch";
 
@@ -613,8 +614,7 @@ const moneyOff = (env: Env) => env.DB.prepare(`DELETE FROM chat_mode WHERE id = 
 async function recordMoneyText(env: Env, chatId: number | string, messageId: number, text: string, atMs: number): Promise<string> {
   let lines: string[];
   try {
-    // several SMS pasted with blank lines between them are read one by one; otherwise the whole message is one SMS
-    const chunks = text.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean).slice(0, 20);
+    const chunks = splitBulk(text);   // blank lines, "1." / "-" / "•" lists, or SMS run together on one line
     const results = [];
     // pasted or forwarded, maybe days later: the date comes from each SMS, and no time unless the SMS states one
     for (const c of chunks.length > 1 ? chunks : [text]) results.push(await recordFinance(env, c, atMs, { receivedNow: false }));

@@ -67,6 +67,26 @@ const cleanMerchant = (raw: string, maxLen = 50) => raw
   .trim()
   .slice(0, maxLen);
 
+/**
+ * Split one pasted message into separate SMS. A new SMS starts at a blank line, at a list marker
+ * ("1." "2)" "-" "•" "*" at the start of a line, which is removed), or wherever a known bank template begins
+ * (so two SMS run together on one line still come apart). Text that isn't a bank SMS simply won't parse later.
+ */
+export function splitBulk(text: string): string[] {
+  const MARKER = /^\s*(?:\d{1,3}\s*[.)\]:]|[-•*–·])\s+/;
+  const START = /(?=\bICICI\s+Bank\s+Acct\b)|(?=\b\d{4,8}\s+is\s+One[- ]Time\s+Password\b)/i;
+  const chunks: string[] = [];
+  let cur: string[] = [];
+  const flush = () => { if (cur.length) chunks.push(cur.join(" ")); cur = []; };
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (!line.trim()) { flush(); continue; }
+    if (MARKER.test(line)) { flush(); cur.push(line.replace(MARKER, "").trim()); continue; }
+    cur.push(line.trim());
+  }
+  flush();
+  return chunks.flatMap((c) => c.split(START)).map((c) => c.trim()).filter(Boolean).slice(0, 30);
+}
+
 export function parseBankSMS(text: string): ParsedTransaction | null {
   const t = String(text ?? "").replace(/\s+/g, " ").trim();
   if (!t || BLACKLIST.test(t)) return null;

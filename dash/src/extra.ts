@@ -18,6 +18,12 @@ export interface ExtraEnv {
 
 export const EVENT_TABLES = ["strength", "cardio", "meals", "water", "sleep", "time_log", "checkins", "body", "notes"];
 
+/** One id or a list (bulk delete). Up to 200 whole numbers; anything else → null. */
+export function idsOf(b: any): number[] | null {
+  const ids = Array.isArray(b?.ids) ? b.ids : b?.id !== undefined ? [b.id] : [];
+  return ids.length && ids.length <= 200 && ids.every((i: unknown) => Number.isInteger(i)) ? [...new Set<number>(ids)] : null;
+}
+
 export const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -116,12 +122,17 @@ export async function editTask(env: ExtraEnv, body: any) {
 }
 
 export async function deleteTask(env: ExtraEnv, body: any) {
-  const id = Number(body?.id);
-  const task = await env.DB.prepare(`SELECT message_id FROM tasks WHERE id = ?`).bind(id).first<{ message_id: number | null }>();
-  if (!task) return json({ error: "task not found" }, 404);
-  if (task.message_id && body?.keepLog !== true) await unlog(env, task.message_id);
-  await env.DB.prepare(`DELETE FROM tasks WHERE id = ?`).bind(id).run();
-  return json({ ok: true });
+  const ids = idsOf(Array.isArray(body?.ids) ? body : { id: Number(body?.id) });
+  if (!ids) return json({ error: "bad id" }, 400);
+  let deleted = 0;
+  for (const id of ids) {
+    const task = await env.DB.prepare(`SELECT message_id FROM tasks WHERE id = ?`).bind(id).first<{ message_id: number | null }>();
+    if (!task) continue;
+    if (task.message_id && body?.keepLog !== true) await unlog(env, task.message_id);
+    await env.DB.prepare(`DELETE FROM tasks WHERE id = ?`).bind(id).run();
+    deleted++;
+  }
+  return deleted || ids.length > 1 ? json({ ok: true, deleted }) : json({ error: "task not found" }, 404);
 }
 
 // ---------- the shelf ----------

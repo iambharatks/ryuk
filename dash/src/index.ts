@@ -5,7 +5,7 @@
  */
 import PAGE from "./page.html";
 import { addGoal, addPin, deleteGoal, deletePin, orderPins, editGoal, editPin, listGoals, listPins } from "./workspace";
-import { type BotRPC, addLibrary, addTask, deleteLibrary, deleteTask, editEntry, editLibrary, editTask, getPage, libraryProgress, serveFile, upload } from "./extra";
+import { type BotRPC, idsOf, addLibrary, addTask, deleteLibrary, deleteTask, editEntry, editLibrary, editTask, getPage, libraryProgress, serveFile, upload } from "./extra";
 import { type AuthEnv, type Who, crossSite, privateRoute, publicRoute, sessionFrom } from "./auth";
 import { addRule, addTxn, coinData, deleteAttempt, deleteRule, deleteTxn, editTxn, exportTxns, fileMany, reclassify, setBudget } from "./coin";
 import { createVaultRow, getVault, plainRows, rewrapVault, sealRows } from "./vault-api";
@@ -138,19 +138,19 @@ async function notepad(env: Env, body: any) {
 }
 
 async function deleteRow(env: Env, body: any) {
-  const { table, id } = body ?? {};
-  if (!TABLES.includes(table) || !Number.isInteger(id)) return json({ error: "bad request" }, 400);
-  if (table === "messages") {
-    const children = EVENT_TABLES;
-    await env.DB.batch([
-      ...children.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE message_id = ?`).bind(id)),
-      env.DB.prepare(`DELETE FROM batch_lines WHERE message_id = ?`).bind(id),
-      env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(id),
-    ]);
-  } else {
-    await env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run();
+  const table = body?.table, ids = idsOf(body);
+  if (!TABLES.includes(table) || !ids) return json({ error: "bad request" }, 400);
+  const stmts: D1PreparedStatement[] = [];
+  for (const id of ids) {
+    if (table === "messages") {
+      // a message goes with everything parsed from it
+      stmts.push(...EVENT_TABLES.map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE message_id = ?`).bind(id)),
+        env.DB.prepare(`DELETE FROM batch_lines WHERE message_id = ?`).bind(id),
+        env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(id));
+    } else stmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id));
   }
-  return json({ ok: true });
+  for (let i = 0; i < stmts.length; i += 90) await env.DB.batch(stmts.slice(i, i + 90));
+  return json({ ok: true, deleted: ids.length });
 }
 
 export default {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { confirmDialog } from "./select";
 import { KeyRound, LogOut, Plus, Smartphone, Trash2, X } from "lucide-react";
 import { VaultSettings } from "./VaultUI";
 import { vault } from "../vault";
@@ -73,7 +74,7 @@ export function Keys({ onClose, demo }: { onClose: () => void; demo: boolean }) 
                 {info.current === k.id ? <span className="text-apple">this one · </span> : null}used {when(k.last_used_at)}
               </span>
               <button aria-label={`Remove ${k.name}`} disabled={busy || info.passkeys.length <= 1} title={info.passkeys.length <= 1 ? "Your only passkey: add another first" : "Remove"}
-                onClick={() => confirm(`Remove the passkey "${k.name}"? That device signs out and can't open Ryuk again.`) && run(() => removePasskey(k.id))}
+                onClick={async () => (await confirmDialog({ title: `Remove the passkey “${k.name}”?`, body: "That device signs out and can't open Ryuk again.", confirm: "Remove" })) && run(() => removePasskey(k.id))}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-dim hover:bg-apple/10 hover:text-apple disabled:opacity-30"><Trash2 size={14} /></button>
             </li>
           ))}
@@ -95,7 +96,7 @@ export function Keys({ onClose, demo }: { onClose: () => void; demo: boolean }) 
               <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{d.name}</span>
               <span className="shrink-0 font-mono text-[10.5px] text-slate-dim">{info.current === `device:${d.id}` ? <span className="text-apple">this one · </span> : null}used {when(d.last_used_at)}</span>
               <button aria-label={`Unpair ${d.name}`} disabled={busy}
-                onClick={() => confirm(`Unpair "${d.name}"? The app signs out and needs a new code to open Ryuk.`) && run(() => removeDevice(d.id))}
+                onClick={async () => (await confirmDialog({ title: `Unpair “${d.name}”?`, body: "The app signs out and needs a new code to open Ryuk.", confirm: "Unpair" })) && run(() => removeDevice(d.id))}
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-dim hover:bg-apple/10 hover:text-apple"><Trash2 size={14} /></button>
             </li>
           ))}
@@ -121,7 +122,7 @@ export function Keys({ onClose, demo }: { onClose: () => void; demo: boolean }) 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
           <button className="btn" disabled={busy} onClick={() => run(async () => { await vault.lock(); await signOut(); }, () => location.assign("/login"))}><LogOut size={14} />Sign out</button>
           <button className="btn !text-apple" disabled={busy}
-            onClick={() => confirm("Sign out on every device, the app included?") && run(async () => { await vault.lock(); await signOutEverywhere(); }, () => location.assign("/login"))}>
+            onClick={async () => (await confirmDialog({ title: "Sign out on every device?", body: "The app included. You'll sign in again with Face ID or a passkey.", confirm: "Sign out" })) && run(async () => { await vault.lock(); await signOutEverywhere(); }, () => location.assign("/login"))}>
             Sign out everywhere{info?.sessions ? ` (${info.sessions})` : ""}
           </button>
         </div>

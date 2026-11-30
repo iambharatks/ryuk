@@ -5,6 +5,7 @@
 import { CATEGORIES, INVEST_CLASSES, NOT_SPEND, classify, type Rule as CRule } from "../../../src/classify";
 import { VaultLocked, vault } from "./vault";
 
+const listOf = (x: number | number[]) => (Array.isArray(x) ? { ids: x } : { id: x });
 export { CATEGORIES, INVEST_CLASSES, NOT_SPEND };
 export type CatKey = keyof typeof CATEGORIES;
 export type ClassKey = keyof typeof INVEST_CLASSES;
@@ -29,8 +30,8 @@ export interface CoinStore {
   load(): Promise<CoinData>;
   add(t: NewTxn): Promise<Txn>;
   edit(id: number, p: TxnPatch): Promise<{ row: Txn; applied: number }>;
-  remove(id: number): Promise<void>;
-  removeAttempt(id: number): Promise<void>;
+  remove(id: number | number[]): Promise<void>;
+  removeAttempt(id: number | number[]): Promise<void>;
   addRule(r: { pattern: string; category: string; invest_class?: string | null }): Promise<{ applied: number }>;
   deleteRule(id: number): Promise<void>;
   setBudget(category: string, limit: number | null): Promise<void>;
@@ -216,8 +217,8 @@ export function apiCoin(): CoinStore {
       }
       return { row, applied };
     },
-    remove: async (id) => { await call("DELETE", "/api/coin/txn", { id }); last.rows = last.rows.filter((r) => r.id !== id); },
-    removeAttempt: async (id) => { await call("DELETE", "/api/coin/attempt", { id }); },
+    remove: async (id) => { await call("DELETE", "/api/coin/txn", listOf(id)); const gone = new Set([id].flat()); last.rows = last.rows.filter((r) => !gone.has(r.id)); },
+    removeAttempt: async (id) => { await call("DELETE", "/api/coin/attempt", listOf(id)); },
     addRule: async (r) => {
       const res = await call<{ applied: number }>("POST", "/api/coin/rules", r);
       if (!vault.on) return res;
@@ -327,8 +328,8 @@ export function demoCoin(): CoinStore {
       }
       return { row: { ...r }, applied };
     },
-    remove: async (i) => { const k = rows.findIndex((t) => t.id === i); if (k >= 0) rows.splice(k, 1); },
-    removeAttempt: async (i) => { const k = attempts.findIndex((a) => a.id === i); if (k >= 0) attempts.splice(k, 1); },
+    remove: async (i) => { for (const id of [i].flat()) { const k = rows.findIndex((t) => t.id === id); if (k >= 0) rows.splice(k, 1); } },
+    removeAttempt: async (i) => { for (const id of [i].flat()) { const k = attempts.findIndex((a) => a.id === id); if (k >= 0) attempts.splice(k, 1); } },
     addRule: async (r) => {
       const pattern = r.pattern.toUpperCase().replace(/\s+/g, " ").trim();
       if (pattern.length < 2) throw new Error("pattern needs at least 2 characters");

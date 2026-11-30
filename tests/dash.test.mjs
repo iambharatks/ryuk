@@ -349,6 +349,32 @@ ok("card attempts returned separately without sms_hash or mixing into rows", r.b
 r = await call("DELETE", "/api/coin/attempt", { id: r.body.attempts[0].id });
 ok("erase a card attempt", r.status === 200 && !sq.prepare("SELECT 1 FROM card_attempts").all().length);
 
+// ---- bulk delete: several at once, ids checked ----
+sq.exec(`INSERT INTO finance_log (date, type, amount, account_last4, merchant, sms_hash) VALUES ('${today}', 'debit', 1, '1111', 'B1', 'b1'), ('${today}', 'debit', 2, '1111', 'B2', 'b2'), ('${today}', 'debit', 3, '1111', 'B3', 'b3')`);
+const bulk = q(`SELECT id FROM finance_log WHERE sms_hash IN ('b1','b2','b3') ORDER BY id`).map((x) => x.id);
+r = await call("DELETE", "/api/coin/txn", { ids: bulk.slice(0, 2) });
+ok("bulk: erase two transactions at once", r.status === 200 && r.body.deleted === 2 && q(`SELECT id FROM finance_log WHERE sms_hash IN ('b1','b2','b3')`).length === 1, r.body);
+r = await call("DELETE", "/api/coin/txn", { ids: [bulk[2], "1 OR 1=1"] });
+ok("bulk: a non-number id refuses the whole request", r.status === 400 && q(`SELECT 1 FROM finance_log WHERE id = ${bulk[2]}`).length === 1);
+r = await call("DELETE", "/api/coin/txn", { ids: Array.from({ length: 201 }, (_, i) => i + 1) });
+ok("bulk: more than 200 refused", r.status === 400);
+r = await call("DELETE", "/api/coin/txn", { ids: [] });
+ok("bulk: an empty list refused", r.status === 400);
+sq.exec(`INSERT INTO card_attempts (date, amount, currency, card_last4, merchant, sms_hash) VALUES ('${today}', 1, 'INR', '7000', 'A', 'cb1'), ('${today}', 2, 'INR', '7000', 'B', 'cb2')`);
+r = await call("DELETE", "/api/coin/attempt", { ids: q(`SELECT id FROM card_attempts`).map((x) => x.id) });
+ok("bulk: erase card attempts at once", r.status === 200 && !q(`SELECT 1 FROM card_attempts`).length);
+sq.exec(`DELETE FROM finance_log WHERE id = ${bulk[2]}`);
+sq.exec(`INSERT INTO messages (received_at, text, status) VALUES ('${new Date().toISOString()}', 'bulk one', 'auto'), ('${new Date().toISOString()}', 'bulk two', 'auto')`);
+const bm = q(`SELECT id FROM messages WHERE text LIKE 'bulk %'`).map((x) => x.id);
+sq.exec(`INSERT INTO notes (message_id, logged_at, note_kind, text) VALUES (${bm[0]}, '${new Date().toISOString()}', 'note', 'child of bulk one')`);
+r = await call("DELETE", "/api/row", { table: "messages", ids: bm });
+ok("bulk: erase messages and what was parsed from them", r.status === 200 && !q(`SELECT 1 FROM messages WHERE text LIKE 'bulk %'`).length && !q(`SELECT 1 FROM notes WHERE text = 'child of bulk one'`).length, r.body);
+sq.exec(`INSERT INTO tasks (day, text, created_at, position) VALUES ('${today}', 'bulk task 1', '${new Date().toISOString()}', 1), ('${today}', 'bulk task 2', '${new Date().toISOString()}', 2)`);
+r = await call("DELETE", "/api/tasks", { ids: q(`SELECT id FROM tasks WHERE text LIKE 'bulk task %'`).map((x) => x.id) });
+ok("bulk: erase several intentions", r.status === 200 && r.body.deleted === 2 && !q(`SELECT 1 FROM tasks WHERE text LIKE 'bulk task %'`).length, r.body);
+r = await call("DELETE", "/api/row", { table: "sqlite_master", ids: [1] });
+ok("bulk: unknown table refused", r.status === 400);
+
 // ---- sign-in: website passkeys ----
 const { softKey, der } = await import("./softkey.mjs");
 const ORIGIN = "https://dash.test";
@@ -511,8 +537,8 @@ seedSession();
 r = await call("GET", "/api/gym");
 ok("gym: library seeded (back, legs, shoulders)", r.status === 200 && r.body.exercises.length >= 27 && ["back", "legs", "shoulders"].every((g) => r.body.exercises.some((e) => e.muscle_group === g)), r.body.exercises?.length);
 const lat = r.body.exercises.find((e) => e.name === "Lat pulldown");
-r = await call("POST", "/api/gym/exercise", { name: "  Incline   dumbbell press ", muscle_group: "chest", equipment: "dumbbell", default_weight_kg: 18, default_reps: 10, goal_weight_kg: 26, goal_reps: 8 });
-ok("gym: add an exercise", r.status === 200 && r.body.exercise.name === "Incline dumbbell press" && r.body.exercise.goal_weight_kg === 26, r.body);
+r = await call("POST", "/api/gym/exercise", { name: "  Incline   hammer press ", muscle_group: "chest", equipment: "dumbbell", default_weight_kg: 18, default_reps: 10, goal_weight_kg: 26, goal_reps: 8 });
+ok("gym: add an exercise", r.status === 200 && r.body.exercise.name === "Incline hammer press" && r.body.exercise.goal_weight_kg === 26, r.body);
 r = await call("POST", "/api/gym/exercise", { name: "lat PULLDOWN", muscle_group: "back" });
 ok("gym: no duplicates (case-insensitive)", r.status === 409);
 r = await call("POST", "/api/gym/exercise", { name: "Thing", muscle_group: "elbows" });
@@ -533,6 +559,17 @@ r = await call("GET", "/api/gym");
 ok("gym: today's sets listed", r.body.today.filter((s) => s.exercise === "Lat pulldown").length === 2, r.body.today);
 r = await call("DELETE", "/api/gym/set", { id: set1.id });
 ok("gym: delete a set and its notebook line", r.status === 200 && !q(`SELECT 1 FROM strength WHERE id = ${set1.id}`).length && !q(`SELECT 1 FROM messages WHERE id = ${set1.message_id}`).length);
+const sa = (await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 40, reps: 12 })).body.set;
+const sb = (await call("POST", "/api/gym/set", { exercise_id: lat.id, weight_kg: 40, reps: 11 })).body.set;
+r = await call("DELETE", "/api/gym/set", { ids: [sa.id, sb.id] });
+ok("gym: delete several sets and their notebook lines", r.status === 200 && r.body.deleted === 2 && !q(`SELECT 1 FROM strength WHERE id IN (${sa.id}, ${sb.id})`).length && !q(`SELECT 1 FROM messages WHERE id IN (${sa.message_id}, ${sb.message_id})`).length, r.body);
+
+r = await call("GET", "/api/gym");
+ok("routines: push/pull/legs/extras seeded in your order", ["push", "pull", "legs", "extras"].every((k) => r.body.exercises.some((e) => e.routine === k)) && r.body.exercises.filter((e) => e.routine === "push").sort((a, b) => a.position - b.position)[0].name === "Jump Rope" && r.body.exercises.find((e) => e.name === "Pull-up")?.routine === "pull", r.body.exercises.filter((e) => e.routine).slice(0, 3));
+r = await call("PATCH", "/api/gym/exercise", { id: lat.id, routine: "pull" });
+ok("routines: tag an exercise", r.body.exercise.routine === "pull");
+r = await call("PATCH", "/api/gym/exercise", { id: lat.id, routine: "arms day" });
+ok("routines: unknown routine refused", r.status === 400);
 r = await call("PATCH", "/api/gym/exercise", { id: lat.id, archived: true, goal_weight_kg: 70 });
 ok("gym: archive + goal", r.body.exercise.archived === 1 && r.body.exercise.goal_weight_kg === 70);
 r = await call("GET", "/api/gym", undefined, {}, "");

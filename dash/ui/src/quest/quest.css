@@ -1,0 +1,58 @@
+/* ================= Quest look: light, rounded, friendly. Everything here is scoped to html.quest ================= */
+html.quest {
+  color-scheme: light;
+  background-color: #F3F4FA;
+  --c-canvas: 243 244 250; --c-surface: 255 255 255; --c-raised: 237 239 247; --c-hairline: 225 228 238; --c-hover: 196 202 220;
+  --c-ink: 22 25 43; --c-slate: 92 99 120; --c-slate-dim: 139 146 167; --c-apple: 108 92 246; --c-apple-dim: 76 63 196;
+  --q-sans: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;
+  --f-serif: var(--q-sans); --f-sans: var(--q-sans); --f-hand: var(--q-sans); --f-mono: var(--q-sans); --f-frak: var(--q-sans); --f-gothic: var(--q-sans);
+  /* game colours */
+  --q-violet: #6C5CF6; --q-gold: #F5A524; --q-flame: #FF6B2C; --q-green: #1FB866; --q-sky: #0EA5E9; --q-pink: #EC4899; --q-indigo: #4F46E5; --q-teal: #14B8A6;
+}
+html.quest body { color: rgb(var(--c-ink)); }
+html.quest body::before {
+  background:
+    radial-gradient(900px 520px at -10% -12%, rgba(108, 92, 246, .14), transparent 60%),
+    radial-gradient(760px 460px at 112% 4%, rgba(14, 165, 233, .12), transparent 58%),
+    #F3F4FA;
+}
+html.quest ::selection { background: rgba(108, 92, 246, .22); }
+html.quest * { scrollbar-color: #C9CEDD transparent; }
+html.quest *::-webkit-scrollbar-thumb { background: #C9CEDD; border-color: #F3F4FA; }
+
+/* the shared building blocks, re-skinned (they keep working in Money, Shelf, Ledger, Stats...) */
+html.quest .card { border-radius: 22px; box-shadow: 0 1px 2px rgba(20, 24, 48, .04), 0 8px 24px -12px rgba(20, 24, 48, .12); }
+html.quest .eyebrow { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 650; color: rgb(var(--c-slate)); }
+html.quest .chip { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 550; border-radius: 999px; padding: 6px 12px; background: #fff; }
+html.quest .btn { border-radius: 14px; font-weight: 600; }
+html.quest .field { background: #fff; border-radius: 14px; }
+html.quest .font-mono { font-variant-numeric: tabular-nums; letter-spacing: 0; }
+html.quest .font-serif, html.quest .font-frak { font-weight: 750; letter-spacing: -.015em; }
+html.quest .text-\[\#8fbf9a\] { color: #13A35A; }
+html.quest .bg-\[\#8fbf9a\] { background-color: var(--q-green); }
+
+/* ---------- Quest's own pieces ---------- */
+.q-pop { animation: q-pop .32s cubic-bezier(.2, 1.4, .4, 1) both; }
+@keyframes q-pop { from { transform: scale(.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.q-rise { animation: q-rise .45s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes q-rise { from { transform: translateY(10px); opacity: 0; } to { transform: none; opacity: 1; } }
+.q-sheet { animation: q-sheet .28s cubic-bezier(.2, .9, .25, 1) both; }
+@keyframes q-sheet { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+@media (min-width: 640px) { .q-sheet { animation-name: q-pop; } }
+
+/* "+20 XP" float and a little burst */
+.q-xp { animation: q-xp 1.5s cubic-bezier(.2, .8, .2, 1) forwards; }
+@keyframes q-xp { 0% { transform: translate(-50%, 12px) scale(.7); opacity: 0; } 18% { transform: translate(-50%, 0) scale(1.06); opacity: 1; } 70% { opacity: 1; } 100% { transform: translate(-50%, -38px) scale(1); opacity: 0; } }
+.q-spark { position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; border-radius: 2px; animation: q-spark .9s ease-out forwards; }
+@keyframes q-spark { from { transform: translate(-50%, -50%) rotate(0); opacity: 1; } to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(220deg); opacity: 0; } }
+
+.q-hero { background: linear-gradient(135deg, #6C5CF6 0%, #8B5CF6 45%, #3B82F6 100%); }
+.q-flame { color: var(--q-flame); }
+.q-note { box-shadow: 0 1px 1px rgba(0, 0, 0, .04), 0 10px 22px -14px rgba(60, 40, 0, .35); }
+.q-tabbar { box-shadow: 0 -1px 0 rgba(20, 24, 48, .06), 0 -12px 32px -18px rgba(20, 24, 48, .25); }
+.q-fab { background: linear-gradient(135deg, #6C5CF6, #8B5CF6); box-shadow: 0 10px 24px -8px rgba(108, 92, 246, .7); }
+.q-shine { position: relative; overflow: hidden; }
+.q-shine::after { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, .35) 45%, transparent 60%); transform: translateX(-100%); animation: q-shine 3.2s ease-in-out 1s infinite; }
+@keyframes q-shine { 0%, 60% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+.q-masonry { column-gap: 12px; }
+.q-masonry > * { break-inside: avoid; margin-bottom: 12px; }

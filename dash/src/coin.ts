@@ -17,7 +17,7 @@
  * and hand-added rows itself and sends only the envelope.
  */
 import { CATEGORIES, INVEST_CLASSES, classify, isCategory, isInvestClass, type Rule } from "../../src/classify";
-import { json } from "./extra";
+import { idsOf, json } from "./extra";
 import { isSealed, vaultPublicKey } from "../../src/vault";
 
 type Env = { DB: D1Database };
@@ -194,15 +194,17 @@ export async function editTxn(env: Env, b: any) {
 }
 
 export async function deleteTxn(env: Env, b: any) {
-  if (!Number.isInteger(b?.id)) return json({ error: "bad id" }, 400);
-  await env.DB.prepare(`DELETE FROM finance_log WHERE id = ?`).bind(b.id).run();
-  return json({ ok: true });
+  const ids = idsOf(b);
+  if (!ids) return json({ error: "bad id" }, 400);
+  await env.DB.batch(ids.map((id) => env.DB.prepare(`DELETE FROM finance_log WHERE id = ?`).bind(id)));
+  return json({ ok: true, deleted: ids.length });
 }
 
 export async function deleteAttempt(env: Env, b: any) {
-  if (!Number.isInteger(b?.id)) return json({ error: "bad id" }, 400);
-  await env.DB.prepare(`DELETE FROM card_attempts WHERE id = ?`).bind(b.id).run();
-  return json({ ok: true });
+  const ids = idsOf(b);
+  if (!ids) return json({ error: "bad id" }, 400);
+  await env.DB.batch(ids.map((id) => env.DB.prepare(`DELETE FROM card_attempts WHERE id = ?`).bind(id)));
+  return json({ ok: true, deleted: ids.length });
 }
 
 export async function addRule(env: Env, b: any) {

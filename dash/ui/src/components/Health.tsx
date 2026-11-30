@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { Dumbbell, Lock, Minus, Pencil, Plus, Search, Timer, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Dumbbell, Lock, Minus, Pencil, Plus, Search, Timer, Trash2, X } from "lucide-react";
 import { Card } from "./ui";
+import { SelectBar, SelectButton, Tick, confirmDialog, plural, useLongPress, useSelection } from "./select";
 import { VaultUnlock } from "./VaultUI";
 import { useVault } from "../vault";
 import type { Data, HealthRow } from "../data";
-import { EQUIPMENT, GROUPS, GROUP_LABEL, type Exercise, type GymData, type GymSet, type GymStore, history } from "../gym";
+import { EQUIPMENT, GROUPS, GROUP_LABEL, ROUTINES, ROUTINE_LABEL, type Exercise, type GymData, type GymSet, type GymStore, history } from "../gym";
 
 const istDay = (ms = Date.now()) => new Date(ms + 19800e3).toISOString().slice(0, 10);
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
@@ -33,7 +34,7 @@ export function Health({ data, gym }: { data: Data | null; gym: GymStore }) {
   );
 }
 
-function TodayVitals({ data }: { data: Data | null }) {
+export function TodayVitals({ data }: { data: Data | null }) {
   const v = useVault();
   const [unlocking, setUnlocking] = useState(false);
   const rows = data?.health_log ?? [];
@@ -70,16 +71,140 @@ function TodayVitals({ data }: { data: Data | null }) {
   );
 }
 
+/* ---------- Cardio quick-log ---------- */
+const CARDIO_ACTIVITIES = ["Run", "Walk", "Jump rope", "Cycle", "Swim", "HIIT", "Row", "Hike", "Sport", "Other"] as const;
+type CardioActivity = typeof CARDIO_ACTIVITIES[number];
+
+function CardioLog({ onLogged }: { onLogged: () => void }) {
+  const [activity, setActivity] = useState<CardioActivity>("Run");
+  const [duration, setDuration] = useState("");
+  const [distance, setDistance] = useState("");
+  const [rpe, setRpe] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState(false);
+  const durationRef = useRef<HTMLInputElement>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const dur = parseFloat(duration);
+    if (!dur || dur < 1) return setErr("Duration required (minutes).");
+    setBusy(true); setErr("");
+    // Build a natural-language string Gemini can parse into the cardio table
+    const dist = parseFloat(distance);
+    const r = parseInt(rpe);
+    const parts: string[] = [`${activity.toLowerCase()}`];
+    if (dist > 0) parts.push(`${dist} km`);
+    parts.push(`${dur} min`);
+    if (r > 0 && r <= 10) parts.push(`rpe ${r}`);
+    if (note.trim()) parts.push(note.trim());
+    try {
+      const res = await fetch("/api/capture", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: parts.join(" ") }) });
+      if (!res.ok) throw new Error(await res.text());
+      setDone(true); setDuration(""); setDistance(""); setRpe(""); setNote(""); onLogged();
+      setTimeout(() => setDone(false), 2500);
+    } catch (x) { setErr((x as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Card className="p-5">
+      <div className="eyebrow mb-3">Log a cardio / timed workout</div>
+      <form onSubmit={submit} className="space-y-3">
+        <div className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1">
+          {CARDIO_ACTIVITIES.map((a) => (
+            <button key={a} type="button" onClick={() => setActivity(a)}
+              className={`chip !px-3 !py-1.5 shrink-0 ${activity === a ? "!border-apple/60 !text-ink" : ""}`}>{a}</button>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div>
+            <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-widest text-slate">Duration (min) *</label>
+            <input ref={durationRef} className="field font-mono" inputMode="decimal" placeholder="30" value={duration}
+              onChange={(e) => setDuration(e.target.value)} required />
+          </div>
+          <div>
+            <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-widest text-slate">Distance (km)</label>
+            <input className="field font-mono" inputMode="decimal" placeholder="optional" value={distance}
+              onChange={(e) => setDistance(e.target.value)} />
+          </div>
+          <div>
+            <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-widest text-slate">RPE (1–10)</label>
+            <input className="field font-mono" inputMode="numeric" placeholder="optional" value={rpe}
+              onChange={(e) => setRpe(e.target.value)} />
+          </div>
+          <div>
+            <label className="mb-1 block font-mono text-[10.5px] uppercase tracking-widest text-slate">Note</label>
+            <input className="field" placeholder="optional" value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+        </div>
+        {err && <p className="text-[13px] text-apple">{err}</p>}
+        <button disabled={busy} className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-apple/60 bg-apple/15 text-[15px] font-semibold text-ink active:scale-[.99] disabled:opacity-50">
+          <Activity size={16} />
+          {done ? "Logged ✓" : busy ? "Logging…" : `Log ${activity}`}
+        </button>
+        <p className="text-[11px] text-slate-dim">Goes to your notebook and nightly summary via AI. Runs, jumps, cycles — anything timed.</p>
+      </form>
+    </Card>
+  );
+}
+
 function Gym({ data, gym, reload }: { data: GymData; gym: GymStore; reload: () => void }) {
   const hist = useMemo(() => history(data.sets), [data.sets]);
   const active = data.exercises.filter((e) => !e.archived);
   const lastGroup = data.today.at(-1)?.muscle_group ?? data.sets[0]?.muscle_group ?? "back";
+  const [tab, setTab] = useState<"strength" | "cardio">("strength");
   const [group, setGroup] = useState<string>(() => sessionStorage.getItem("ryuk.gym.group") || lastGroup || "back");
   useEffect(() => { sessionStorage.setItem("ryuk.gym.group", group); }, [group]);
   const [picked, setPicked] = useState<Exercise | null>(null);
   const [editing, setEditing] = useState<Exercise | "new" | null>(null);
-  const shown = active.filter((e) => group === "all" || e.muscle_group === group);
+
+  // Session timer — persists through page refreshes via sessionStorage
+  const [sessionStart, setSessionStart] = useState<number | null>(() => {
+    const s = sessionStorage.getItem("ryuk.workout.sessionStart");
+    return s ? Number(s) : null;
+  });
+  const [elapsed, setElapsed] = useState(sessionStart ? Math.floor((Date.now() - sessionStart) / 1000) : 0);
+  const [endingSession, setEndingSession] = useState(false);
+  useEffect(() => {
+    if (!sessionStart) return;
+    const t = setInterval(() => setElapsed(Math.floor((Date.now() - sessionStart) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [sessionStart]);
+
+  const startSession = () => {
+    const t = Date.now();
+    setSessionStart(t); setElapsed(0);
+    sessionStorage.setItem("ryuk.workout.sessionStart", String(t));
+  };
+  const endSession = async () => {
+    if (!sessionStart) return;
+    setEndingSession(true);
+    const durMin = Math.max(1, Math.round((Date.now() - sessionStart) / 60e3));
+    const totalSets = data.today.length;
+    setSessionStart(null); setElapsed(0);
+    sessionStorage.removeItem("ryuk.workout.sessionStart");
+    // Log the session summary so it appears on the Page and in /today
+    if (totalSets > 0 || durMin >= 5) {
+      const exList = [...new Set(data.today.map((s) => s.exercise))].slice(0, 4).join(", ");
+      const text = exList
+        ? `workout session done, ${durMin} min, ${totalSets} sets — ${exList}`
+        : `workout session done, ${durMin} min`;
+      await fetch("/api/capture", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => {});
+    }
+    setEndingSession(false);
+    reload();
+  };
+  const fmtElapsed = (s: number) => s < 3600
+    ? `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`
+    : `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+
+  // "r:push" etc. = a routine (your order); otherwise a muscle group
+  const shown = active.filter((e) => group === "all" || (group.startsWith("r:") ? e.routine === group.slice(2) : e.muscle_group === group))
+    .sort((a, b) => (group.startsWith("r:") ? (a.position ?? 0) - (b.position ?? 0) : 0));
   const groups = GROUPS.filter((g) => active.some((e) => e.muscle_group === g));
+  const routines = ROUTINES.filter((r) => active.some((e) => e.routine === r));
 
   // this week (Mon–Sun, IST): sessions and sets per group
   const week = useMemo(() => {
@@ -95,15 +220,55 @@ function Gym({ data, gym, reload }: { data: GymData; gym: GymStore; reload: () =
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><div className="eyebrow">Gym</div><h2 className="mt-1 font-serif text-[24px] leading-none text-ink">Tap an exercise, log the set</h2></div>
-        <div className="flex items-center gap-4 font-mono text-[11.5px] text-slate">
+        <div><div className="eyebrow">Workout Mode</div><h2 className="mt-1 font-serif text-[24px] leading-none text-ink">{sessionStart ? "Session in progress" : tab === "strength" ? "Tap an exercise, log the set" : "Log a timed workout"}</h2></div>
+        {!sessionStart && tab === "strength" && <div className="flex items-center gap-4 font-mono text-[11.5px] text-slate">
           <span><b className="text-ink">{week.sessions}</b> sessions this week</span>
           <span><b className="text-ink">{week.sets}</b> sets</span>
-          <span className="hidden sm:inline"><b className="text-ink">{Math.round(week.volume).toLocaleString("en-IN")}</b> kg moved</span>
-        </div>
+        </div>}
       </div>
 
+      {/* Session banner — shown while a session is active */}
+      {sessionStart ? (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-apple/40 bg-apple/[.07] px-4 py-3">
+          <div className="flex items-center gap-3">
+            <Timer size={18} className="shrink-0 text-apple" />
+            <div>
+              <div className="font-mono text-[22px] tabular-nums text-ink">{fmtElapsed(elapsed)}</div>
+              <div className="mt-0.5 text-[11.5px] text-slate">{data.today.length > 0 ? `${data.today.length} set${data.today.length !== 1 ? "s" : ""} logged` : "Session started"}</div>
+            </div>
+          </div>
+          <button onClick={endSession} disabled={endingSession}
+            className="rounded-xl border border-apple/50 bg-apple/15 px-4 py-2 text-[14px] font-semibold text-ink active:scale-95 disabled:opacity-50">
+            {endingSession ? "Saving…" : "End Session"}
+          </button>
+        </div>
+      ) : (
+        <button onClick={startSession}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-apple/40 py-3 text-[14px] font-medium text-slate transition hover:border-apple/70 hover:text-ink active:scale-[.99]">
+          <Timer size={15} />Start Session
+        </button>
+      )}
+
+      {/* Strength / Cardio tab switch */}
+      <div className="flex gap-2">
+        <button onClick={() => setTab("strength")}
+          className={`flex items-center gap-1.5 rounded-xl border px-4 py-2 text-[14px] font-medium transition ${tab === "strength" ? "border-apple/60 bg-apple/10 text-ink" : "border-hairline text-slate hover:text-ink"}`}>
+          <Dumbbell size={14} />Strength
+        </button>
+        <button onClick={() => setTab("cardio")}
+          className={`flex items-center gap-1.5 rounded-xl border px-4 py-2 text-[14px] font-medium transition ${tab === "cardio" ? "border-apple/60 bg-apple/10 text-ink" : "border-hairline text-slate hover:text-ink"}`}>
+          <Activity size={14} />Cardio / Timed
+        </button>
+      </div>
+
+      {tab === "cardio" && <CardioLog onLogged={reload} />}
+
+      {tab === "strength" && <>
       <div className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1">
+        {routines.map((r) => (
+          <button key={r} onClick={() => setGroup("r:" + r)} className={`chip !px-3 !py-1.5 ${group === "r:" + r ? "!border-apple/60 !bg-apple/10 !text-ink" : "!border-apple/25"}`}>{ROUTINE_LABEL[r]} day</button>
+        ))}
+        {routines.length > 0 && <span className="mx-1 w-px shrink-0 bg-hairline" aria-hidden />}
         {[...groups, "all"].map((gk) => (
           <button key={gk} onClick={() => setGroup(gk)} className={`chip !px-3 !py-1.5 ${group === gk ? "!border-apple/60 !text-ink" : ""}`}>
             {gk === "all" ? "All" : GROUP_LABEL[gk]} <span className="text-slate-dim">{week.by.find(([k]) => k === gk)?.[1] ?? ""}</span>
@@ -139,6 +304,7 @@ function Gym({ data, gym, reload }: { data: GymData; gym: GymStore; reload: () =
       </div>
 
       <TodaySession sets={data.today} gym={gym} reload={reload} />
+      </>}
 
       {picked && <QuickSet exercise={picked} sets={data.sets} today={data.today} gym={gym} onLogged={reload} onClose={() => setPicked(null)} />}
       {editing && <ExerciseForm initial={editing === "new" ? null : editing} gym={gym} onSaved={() => { setEditing(null); reload(); }} onClose={() => setEditing(null)} />}
@@ -146,29 +312,50 @@ function Gym({ data, gym, reload }: { data: GymData; gym: GymStore; reload: () =
   );
 }
 
-function TodaySession({ sets, gym, reload }: { sets: GymSet[]; gym: GymStore; reload: () => void }) {
+export function TodaySession({ sets, gym, reload }: { sets: GymSet[]; gym: GymStore; reload: () => void }) {
+  const sel = useSelection<number>();
+  const lp = useLongPress();
+  const [busy, setBusy] = useState(false);
   if (!sets.length) return null;
   const byEx = new Map<string, GymSet[]>();
   for (const s of sets) byEx.set(s.exercise, [...(byEx.get(s.exercise) ?? []), s]);
+  const ids = sets.map((s) => s.id);
+  const del = async (pick: number[], what?: string) => {
+    if (!pick.length) return;
+    if (!(await confirmDialog({ title: what ? `Delete ${what}?` : `Delete ${plural(pick.length, "set")}?`, body: "Its line on today's page goes too." }))) return;
+    setBusy(true);
+    try { await gym.deleteSet(pick); } finally { setBusy(false); sel.stop(); reload(); }
+  };
   return (
     <Card className="p-5">
-      <div className="flex items-baseline justify-between"><div className="eyebrow">Today's session</div><span className="font-mono text-[11px] text-slate">{sets.length} sets · {hhmm(sets[0].logged_at)}–{hhmm(sets.at(-1)!.logged_at)}</span></div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="eyebrow">Today's session</div>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[11px] text-slate">{sets.length} sets · {hhmm(sets[0].logged_at)}–{hhmm(sets.at(-1)!.logged_at)}</span>
+          <SelectButton on={sel.on} onClick={() => (sel.on ? sel.stop() : sel.start())} />
+        </div>
+      </div>
       <ul className="mt-3 divide-y divide-hairline">
         {[...byEx].map(([name, ss]) => (
           <li key={name} className="py-2.5">
-            <div className="text-[14.5px] text-ink">{name}</div>
+            {sel.on
+              ? <button type="button" className="flex items-center gap-2 text-[14.5px] text-ink" onClick={() => { const mine = ss.map((s) => s.id); const all = mine.every((i) => sel.has(i)); mine.forEach((i) => sel.has(i) === all && sel.toggle(i)); }}><Tick on={ss.every((s) => sel.has(s.id))} />{name}</button>
+              : <div className="text-[14.5px] text-ink">{name}</div>}
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {ss.map((s) => (
-                <span key={s.id} className="group inline-flex items-center gap-1.5 rounded-lg border border-hairline px-2 py-1 font-mono text-[11.5px] tabular-nums text-ink">
+                <span key={s.id} {...lp(() => (sel.on ? sel.toggle(s.id) : sel.start(s.id)))} onClick={sel.on ? () => sel.toggle(s.id) : undefined}
+                  className={`group inline-flex select-none items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11.5px] tabular-nums text-ink [-webkit-touch-callout:none] ${sel.on ? "cursor-pointer" : ""} ${sel.has(s.id) ? "border-apple/70 bg-apple/10" : "border-hairline"}`}>
+                  {sel.on && <Tick on={sel.has(s.id)} className="!h-[14px] !w-[14px]" />}
                   {kg(s.weight_kg)}×{s.reps}
                   <span className="text-slate-dim">{hhmm(s.logged_at)}{s.rest_sec ? ` · ${mmss(s.rest_sec)} rest` : ""}</span>
-                  <button aria-label="Delete this set" onClick={async () => { if (confirm(`Delete ${name} ${kg(s.weight_kg)}×${s.reps}?`)) { await gym.deleteSet(s.id); reload(); } }} className="text-slate-dim hover:text-apple"><X size={11} /></button>
+                  {!sel.on && <button aria-label="Delete this set" onClick={() => del([s.id], `${name} ${kg(s.weight_kg)}×${s.reps}`)} className="text-slate-dim hover:text-apple"><X size={11} /></button>}
                 </span>
               ))}
             </div>
           </li>
         ))}
       </ul>
+      {sel.on && <SelectBar count={sel.picked(ids).length} total={ids.length} onAll={() => sel.all(ids)} onCancel={sel.stop} onDelete={() => del(sel.picked(ids))} busy={busy} />}
     </Card>
   );
 }
@@ -255,16 +442,16 @@ export function QuickSet({ exercise, sets, today, gym, onLogged, onClose }: { ex
 }
 
 /* ---------- add / edit an exercise ---------- */
-function ExerciseForm({ initial, gym, onSaved, onClose }: { initial: Exercise | null; gym: GymStore; onSaved: () => void; onClose: () => void }) {
+export function ExerciseForm({ initial, gym, onSaved, onClose }: { initial: Exercise | null; gym: GymStore; onSaved: () => void; onClose: () => void }) {
   const [v, setV] = useState({
-    name: initial?.name ?? "", muscle_group: initial?.muscle_group ?? "back", equipment: initial?.equipment ?? "machine",
+    name: initial?.name ?? "", muscle_group: initial?.muscle_group ?? "back", equipment: initial?.equipment ?? "machine", routine: initial?.routine ?? "",
     default_weight_kg: initial?.default_weight_kg ?? "", default_reps: initial?.default_reps ?? 10, goal_weight_kg: initial?.goal_weight_kg ?? "", goal_reps: initial?.goal_reps ?? "",
   } as Record<string, any>);
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const num = (x: any) => (x === "" || x == null ? null : Number(x));
   const save = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setErr("");
-    const body = { name: v.name, muscle_group: v.muscle_group, equipment: v.equipment, default_weight_kg: num(v.default_weight_kg), default_reps: num(v.default_reps), goal_weight_kg: num(v.goal_weight_kg), goal_reps: num(v.goal_reps) };
+    const body = { name: v.name, muscle_group: v.muscle_group, equipment: v.equipment, routine: v.routine || null, default_weight_kg: num(v.default_weight_kg), default_reps: num(v.default_reps), goal_weight_kg: num(v.goal_weight_kg), goal_reps: num(v.goal_reps) };
     try { initial ? await gym.editExercise(initial.id, body) : await gym.addExercise(body); onSaved(); }
     catch (x) { setErr((x as Error).message); setBusy(false); }
   };
@@ -277,6 +464,9 @@ function ExerciseForm({ initial, gym, onSaved, onClose }: { initial: Exercise | 
           <select className="field" value={v.muscle_group} onChange={(e) => setV({ ...v, muscle_group: e.target.value })}>{GROUPS.map((g) => <option key={g} value={g}>{GROUP_LABEL[g]}</option>)}</select>
           <select className="field" value={v.equipment ?? ""} onChange={(e) => setV({ ...v, equipment: e.target.value })}>{EQUIPMENT.map((q) => <option key={q} value={q}>{q}</option>)}</select>
         </div>
+        <select className="field" aria-label="Routine" value={v.routine} onChange={(e) => setV({ ...v, routine: e.target.value })}>
+          <option value="">Not in a routine</option>{ROUTINES.map((r) => <option key={r} value={r}>{ROUTINE_LABEL[r]} day</option>)}
+        </select>
         <div className="grid grid-cols-2 gap-2">
           <input className="field font-mono" inputMode="decimal" placeholder="Usual kg" value={v.default_weight_kg} onChange={(e) => setV({ ...v, default_weight_kg: e.target.value })} />
           <input className="field font-mono" inputMode="numeric" placeholder="Usual reps" value={v.default_reps} onChange={(e) => setV({ ...v, default_reps: e.target.value })} />
@@ -285,7 +475,7 @@ function ExerciseForm({ initial, gym, onSaved, onClose }: { initial: Exercise | 
         </div>
         {err && <p className="text-[13px] text-apple">{err}</p>}
         <div className="flex items-center justify-between gap-2 pt-1">
-          {initial ? <button type="button" className="btn !text-apple" onClick={async () => { if (confirm(`Hide ${initial.name}? Its history stays.`)) { await gym.editExercise(initial.id, { archived: 1 }); onSaved(); } }}><Trash2 size={14} />Hide</button> : <span />}
+          {initial ? <button type="button" className="btn !text-apple" onClick={async () => { if (await confirmDialog({ title: `Hide ${initial.name}?`, body: "It leaves the list. Every set you logged with it stays.", confirm: "Hide" })) { await gym.editExercise(initial.id, { archived: 1 }); onSaved(); } }}><Trash2 size={14} />Hide</button> : <span />}
           <button disabled={busy} className="btn min-h-[44px] !border-apple/50 px-5">{busy ? "Saving…" : "Save"}</button>
         </div>
       </form>

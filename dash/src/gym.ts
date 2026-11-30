@@ -4,11 +4,12 @@
  *
  *   GET    /api/gym                 → { exercises, sets: last 120 days of strength rows, today }
  *   POST   /api/gym/exercise        → add one to the library
- *   PATCH  /api/gym/exercise        → rename, regroup, defaults, goal, archive, order
+ *   PATCH  /api/gym/exercise        → rename, regroup, routine (push|pull|legs|extras), defaults, goal, archive, order
  *   POST   /api/gym/set             → { exercise_id, weight_kg, reps, sets?, at?, rpe? }
  *   DELETE /api/gym/set             → { id } (the strength row, and its notebook line if nothing else hangs off it)
  */
-import { json } from "./extra";
+import { idsOf, json } from "./extra";
+import { ROUTINES } from "./routines";
 
 type Env = { DB: D1Database };
 export const GROUPS = ["back", "legs", "shoulders", "chest", "arms", "core", "full_body"];
@@ -33,7 +34,7 @@ export async function gymData(env: Env) {
                     FROM strength WHERE logged_at >= ? ORDER BY logged_at DESC LIMIT 4000`).bind(since),
   ]);
   const all = sets.results as any[];
-  return json({ exercises: ex.results, sets: all, today: all.filter((s) => s.logged_at >= startOfToday).reverse(), groups: GROUPS, equipment: EQUIPMENT });
+  return json({ exercises: ex.results, sets: all, today: all.filter((s) => s.logged_at >= startOfToday).reverse(), groups: GROUPS, equipment: EQUIPMENT, routines: ROUTINES });
 }
 
 function cleanExercise(b: any, partial: boolean): { ok: true; v: Record<string, unknown> } | { ok: false; error: string } {
@@ -55,6 +56,10 @@ function cleanExercise(b: any, partial: boolean): { ok: true; v: Record<string, 
     const n = num(b?.[k], lo, hi);
     if (b?.[k] !== undefined && n === undefined) return { ok: false, error: `${k} is out of range` };
     if (n !== undefined) v[k] = k.endsWith("reps") && n != null ? Math.round(n) : n;
+  }
+  if (b?.routine !== undefined) {
+    if (b.routine !== null && !(ROUTINES as readonly string[]).includes(b.routine)) return { ok: false, error: `routine must be one of ${ROUTINES.join(", ")}` };
+    v.routine = b.routine;
   }
   if (b?.archived !== undefined) v.archived = b.archived ? 1 : 0;
   if (b?.position !== undefined) { if (!Number.isInteger(b.position)) return { ok: false, error: "position must be a whole number" }; v.position = b.position; }
@@ -112,13 +117,18 @@ export async function logSet(env: Env, b: any) {
 }
 
 export async function deleteSet(env: Env, b: any) {
-  if (!Number.isInteger(b?.id)) return json({ error: "bad id" }, 400);
-  const row = await env.DB.prepare(`SELECT message_id FROM strength WHERE id = ?`).bind(b.id).first<{ message_id: number | null }>();
-  if (!row) return json({ error: "not found" }, 404);
-  await env.DB.prepare(`DELETE FROM strength WHERE id = ?`).bind(b.id).run();
-  if (row.message_id != null) {
-    // the notebook line goes too, but only if it was a one-tap set with nothing else parsed from it
-    await env.DB.prepare(`DELETE FROM messages WHERE id = ? AND model = 'gym' AND NOT EXISTS (SELECT 1 FROM strength WHERE message_id = ?)`).bind(row.message_id, row.message_id).run();
+  const ids = idsOf(b);
+  if (!ids) return json({ error: "bad id" }, 400);
+  let deleted = 0;
+  for (const id of ids) {
+    const row = await env.DB.prepare(`SELECT message_id FROM strength WHERE id = ?`).bind(id).first<{ message_id: number | null }>();
+    if (!row) continue;
+    await env.DB.prepare(`DELETE FROM strength WHERE id = ?`).bind(id).run();
+    deleted++;
+    if (row.message_id != null) {
+      // the notebook line goes too, but only if it was a one-tap set with nothing else parsed from it
+      await env.DB.prepare(`DELETE FROM messages WHERE id = ? AND model = 'gym' AND NOT EXISTS (SELECT 1 FROM strength WHERE message_id = ?)`).bind(row.message_id, row.message_id).run();
+    }
   }
-  return json({ ok: true });
+  return deleted || ids.length > 1 ? json({ ok: true, deleted }) : json({ error: "not found" }, 404);
 }

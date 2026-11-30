@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Plus, Repeat, Search, Trash2, Wand2, X } from "lucide-react";
 import { Card } from "./ui";
+import { SelectBar, SelectButton, Tick, confirmDialog, plural, useLongPress, useSelection } from "./select";
 import { VaultGate } from "./VaultUI";
 import { useVault } from "../vault";
 import {
@@ -60,6 +61,22 @@ export function Coin({ store }: { store: CoinStore }) {
   const atEnd = mode === "year" ? key >= istToday().slice(0, 4) : key >= istToday().slice(0, 7);
   const uncat = rows.filter((t) => !t.category && kindOf(t) === "spend").length;
 
+  const dropTxns = async (ids: number[]) => {
+    try {
+      await store.remove(ids);
+      const gone = new Set(ids);
+      setData((d) => d && { ...d, rows: d.rows.filter((t) => !gone.has(t.id)) });
+      flash(ids.length === 1 ? "Erased" : `Erased ${ids.length} transactions`);
+    } catch (e) { flash((e as Error).message); }
+  };
+  const dropAttempts = async (ids: number[]) => {
+    try {
+      await store.removeAttempt(ids);
+      const gone = new Set(ids);
+      setData((d) => d && { ...d, attempts: (d.attempts ?? []).filter((a) => !gone.has(a.id)) });
+      flash(ids.length === 1 ? "Removed" : `Removed ${ids.length} attempts`);
+    } catch (e) { flash((e as Error).message); }
+  };
   const replace = (row: Txn) => setData((d) => d && { ...d, rows: d.rows.map((t) => (t.id === row.id ? row : t)) });
 
   if (locked) return <VaultGate what="your money" onOpen={load} />;
@@ -120,10 +137,10 @@ export function Coin({ store }: { store: CoinStore }) {
       </div>
 
       {tab === "overview" && <Overview rows={rows} mode={mode} keyStr={key} budgets={data.budgets} uncat={uncat} onFile={() => { setFilter("uncat"); setTab("txns"); }} onOpen={setEditing} />}
-      {tab === "txns" && <Transactions rows={rows} filter={filter} setFilter={setFilter} onOpen={setEditing} />}
+      {tab === "txns" && <Transactions rows={rows} filter={filter} setFilter={setFilter} onOpen={setEditing} onDelete={dropTxns} />}
       {tab === "invest" && <Investments all={data} rows={rows} keyStr={key} mode={mode} onOpen={setEditing} />}
       {tab === "rules" && <RulesBudgets data={data} store={store} monthRows={(data.rows ?? []).filter((t) => t.date.startsWith(istToday().slice(0, 7)))} onChanged={load} flash={flash} />}
-      {tab === "attempts" && <CardAttempts attempts={attempts} onDelete={(id) => store.removeAttempt(id).then(() => { setData((d) => d && { ...d, attempts: (d.attempts ?? []).filter((a) => a.id !== id) }); flash("Removed"); }).catch((e) => flash((e as Error).message))} />}
+      {tab === "attempts" && <CardAttempts attempts={attempts} onDelete={dropAttempts} />}
 
       {editing && <TxnEditor txn={editing} store={store} onClose={() => setEditing(null)} flash={flash}
         onSaved={(row, applied) => { if (applied) { load(); flash(`Filed ${applied} more from ${row.merchant} the same way`); } else replace(row); setEditing(null); }}
@@ -270,8 +287,11 @@ function Bars({ keys, values, label, color = "#F4F4F6" }: { keys: string[]; valu
 }
 
 /* ---------- transactions ---------- */
-function Transactions({ rows, filter, setFilter, onOpen }: { rows: Txn[]; filter: Filter; setFilter: (f: Filter) => void; onOpen: (t: Txn) => void }) {
+function Transactions({ rows, filter, setFilter, onOpen, onDelete }: { rows: Txn[]; filter: Filter; setFilter: (f: Filter) => void; onOpen: (t: Txn) => void; onDelete: (ids: number[]) => Promise<void> }) {
   const [q, setQ] = useState("");
+  const sel = useSelection<number>();
+  const lp = useLongPress();
+  const [busy, setBusy] = useState(false);
   const match = (t: Txn) => {
     const k = kindOf(t);
     if (filter === "spend" && k !== "spend") return false;
@@ -284,8 +304,15 @@ function Transactions({ rows, filter, setFilter, onOpen }: { rows: Txn[]; filter
     return [t.merchant, catLabel(t.category), t.note, t.channel, String(t.amount), t.account_last4].some((v) => String(v ?? "").toLowerCase().includes(s));
   };
   const shown = rows.filter(match);
+  const shownIds = shown.map((t) => t.id);
   const days = new Map<string, Txn[]>();
   for (const t of shown) days.set(t.date, [...(days.get(t.date) ?? []), t]);
+  const del = async () => {
+    const ids = sel.picked(shownIds);
+    if (!ids.length) return;
+    if (!(await confirmDialog({ title: `Erase ${plural(ids.length, "transaction")}?`, body: "They leave Money for good here (D1 keeps 7 days of history).", confirm: "Erase" }))) return;
+    setBusy(true); await onDelete(ids); setBusy(false); sel.stop();
+  };
   return (
     <div>
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -299,22 +326,29 @@ function Transactions({ rows, filter, setFilter, onOpen }: { rows: Txn[]; filter
           <input className="field !pl-9" placeholder="Merchant, category, note, amount" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
       </div>
-      <p className="mt-3 font-mono text-[10.5px] text-slate-dim">Tap a transaction to file it, mark it as an investment, or add a note.</p>
+      <div className="mt-3 flex items-center justify-between gap-3">
+        <p className="font-mono text-[10.5px] text-slate-dim">{sel.on ? "Tap transactions to tick them · a day's heading ticks the whole day." : "Tap a transaction to file it, mark it as an investment, or add a note. Hold one to select several."}</p>
+        <SelectButton on={sel.on} onClick={() => (sel.on ? sel.stop() : sel.start())} />
+      </div>
       <div className="mt-4 space-y-5">
         {[...days].map(([d, ts]) => {
           const out = ts.filter((t) => kindOf(t) === "spend").reduce((s, t) => s + t.amount, 0);
           return (
             <section key={d}>
               <div className="mb-1.5 flex items-baseline justify-between border-b border-hairline pb-1.5">
-                <span className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-slate">{dayLabel(d)}</span>
+                {sel.on
+                  ? <button type="button" onClick={() => { const ids = ts.map((t) => t.id); const all = ids.every((i) => sel.has(i)); ids.forEach((i) => sel.has(i) === all && sel.toggle(i)); }} className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-[0.16em] text-slate"><Tick on={ts.every((t) => sel.has(t.id))} />{dayLabel(d)}</button>
+                  : <span className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-slate">{dayLabel(d)}</span>}
                 {out > 0 && <span className="font-mono text-[11px] tabular-nums text-slate">spent {inr(out)}</span>}
               </div>
               <ul>
                 {ts.map((t) => {
                   const k = kindOf(t);
                   return (
-                    <li key={t.id}>
-                      <button onClick={() => onOpen(t)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-raised/60 md:grid-cols-[52px_minmax(0,1fr)_minmax(0,220px)_110px]">
+                    <li key={t.id} className="flex items-center gap-1">
+                      {sel.on && <button type="button" aria-label="Tick" onClick={() => sel.toggle(t.id)} className="p-1.5"><Tick on={sel.has(t.id)} /></button>}
+                      <button {...lp(() => (sel.on ? sel.toggle(t.id) : sel.start(t.id)))} onClick={() => (sel.on ? sel.toggle(t.id) : onOpen(t))}
+                        className={`grid w-full min-w-0 select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2.5 text-left [-webkit-touch-callout:none] hover:bg-raised/60 md:grid-cols-[52px_minmax(0,1fr)_minmax(0,220px)_110px] ${sel.has(t.id) ? "bg-apple/[.07]" : ""}`}>
                         <span className="hidden font-mono text-[11px] tabular-nums text-slate-dim md:block">{t.time ?? ""}</span>
                         <span className="min-w-0">
                           <span className="block truncate text-[15px] text-ink">{t.merchant || <span className="italic text-slate">no merchant</span>}</span>
@@ -340,6 +374,7 @@ function Transactions({ rows, filter, setFilter, onOpen }: { rows: Txn[]; filter
         })}
         {!shown.length && <Card className="px-4 py-10 text-center text-slate">{filter === "uncat" ? "Everything in this period is filed." : "Nothing here."}</Card>}
       </div>
+      {sel.on && <SelectBar count={sel.picked(shownIds).length} total={shown.length} onAll={() => sel.all(shownIds)} onCancel={sel.stop} onDelete={del} busy={busy} />}
     </div>
   );
 }
@@ -471,7 +506,7 @@ function RulesBudgets({ data, store, monthRows, onChanged, flash }: { data: Coin
           {data.rules.map((x) => (
             <li key={x.id} className="flex items-center justify-between gap-3 py-2">
               <span className="min-w-0 text-[14px]"><span className="font-mono text-[12.5px] text-ink">{x.pattern}</span> <span className="text-slate">→ {x.category === "investment" ? `Investment · ${classLabel(x.invest_class)}` : catLabel(x.category)}</span></span>
-              <button aria-label={`Delete rule ${x.pattern}`} onClick={async () => { await store.deleteRule(x.id); onChanged(); }} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-dim hover:bg-apple/10 hover:text-apple"><Trash2 size={14} /></button>
+              <button aria-label={`Delete rule ${x.pattern}`} onClick={async () => { if (await confirmDialog({ title: `Delete the rule “${x.pattern}”?`, body: "Transactions it already filed keep their category." })) { await store.deleteRule(x.id); onChanged(); } }} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-dim hover:bg-apple/10 hover:text-apple"><Trash2 size={14} /></button>
             </li>
           ))}
           {!data.rules.length && <li className="py-2 text-[14px] text-slate">No rules yet.</li>}
@@ -605,7 +640,7 @@ function TxnEditor({ txn, store, onClose, onSaved, onDeleted, flash }: {
 
       <div className="mt-4 flex items-center justify-between gap-2">
         <button type="button" className="btn !text-apple" disabled={busy} onClick={async () => {
-          if (!confirm("Erase this transaction? It cannot be undone here (D1 keeps 7 days of history).")) return;
+          if (!(await confirmDialog({ title: "Erase this transaction?", body: "It leaves Money for good here (D1 keeps 7 days of history).", confirm: "Erase" }))) return;
           try { await store.remove(txn.id); onDeleted(txn.id); } catch (x) { flash((x as Error).message); }
         }}><Trash2 size={14} />Erase</button>
         <button type="button" className="btn min-h-[44px] !border-apple/50 px-5" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>
@@ -654,19 +689,31 @@ function AddTxn({ store, onClose, onAdded }: { store: CoinStore; onClose: () => 
 
 const fmtAttemptAmount = (a: CardAttempt) => a.currency === "INR" ? inr(a.amount, a.amount % 1 !== 0) : `${a.currency} ${a.amount.toLocaleString("en-IN", { minimumFractionDigits: a.amount % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 
-function CardAttempts({ attempts, onDelete }: { attempts: CardAttempt[]; onDelete: (id: number) => void }) {
+function CardAttempts({ attempts, onDelete }: { attempts: CardAttempt[]; onDelete: (ids: number[]) => Promise<void> }) {
   const [q, setQ] = useState("");
+  const sel = useSelection<number>();
+  const lp = useLongPress();
+  const [busy, setBusy] = useState(false);
   const shown = attempts.filter((a) => !q || [a.merchant, a.currency, String(a.amount), a.card_last4].some((v) => String(v ?? "").toLowerCase().includes(q.toLowerCase())));
+  const shownIds = shown.map((a) => a.id);
+  const del = async (ids: number[]) => {
+    if (!ids.length) return;
+    if (!(await confirmDialog({ title: ids.length === 1 ? "Remove this card attempt?" : `Remove ${plural(ids.length, "card attempt")}?`, body: "Only the OTP record goes; real payments are separate.", confirm: "Remove" }))) return;
+    setBusy(true); await onDelete(ids); setBusy(false); sel.stop();
+  };
   const days = new Map<string, CardAttempt[]>();
   for (const a of shown) days.set(a.date, [...(days.get(a.date) ?? []), a]);
   return (
     <div>
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <p className="font-mono text-[10.5px] text-slate-dim">Credit card OTP attempts kept separately — not counted as final payments or spending.</p>
-        <label className="relative md:w-64">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate" />
-          <input className="field !pl-9" placeholder="Merchant, currency, amount" value={q} onChange={(e) => setQ(e.target.value)} />
-        </label>
+        <div className="flex items-center gap-2">
+          <label className="relative flex-1 md:w-64">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate" />
+            <input className="field !pl-9" placeholder="Merchant, currency, amount" value={q} onChange={(e) => setQ(e.target.value)} />
+          </label>
+          <SelectButton on={sel.on} onClick={() => (sel.on ? sel.stop() : sel.start())} />
+        </div>
       </div>
       <div className="mt-4 space-y-5">
         {[...days].map(([d, list]) => (
@@ -677,7 +724,9 @@ function CardAttempts({ attempts, onDelete }: { attempts: CardAttempt[]; onDelet
             </div>
             <ul>
               {list.map((a) => (
-                <li key={a.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 rounded-lg px-2 py-2.5 md:grid-cols-[52px_minmax(0,1fr)_auto_auto]">
+                <li key={a.id} {...lp(() => (sel.on ? sel.toggle(a.id) : sel.start(a.id)))} onClick={sel.on ? () => sel.toggle(a.id) : undefined}
+                  className={`grid select-none items-center gap-3 rounded-lg px-2 py-2.5 [-webkit-touch-callout:none] ${sel.on ? "cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_52px_minmax(0,1fr)_auto]" : "grid-cols-[minmax(0,1fr)_auto_auto] md:grid-cols-[52px_minmax(0,1fr)_auto_auto]"} ${sel.has(a.id) ? "bg-apple/[.07]" : ""}`}>
+                  {sel.on && <Tick on={sel.has(a.id)} />}
                   <span className="hidden font-mono text-[11px] tabular-nums text-slate-dim md:block">{a.time ?? ""}</span>
                   <span className="min-w-0">
                     <span className="block truncate text-[15px] text-ink">{a.merchant || <span className="italic text-slate">no merchant</span>}</span>
@@ -688,13 +737,14 @@ function CardAttempts({ attempts, onDelete }: { attempts: CardAttempt[]; onDelet
                     </span>
                   </span>
                   <span className="text-right font-mono text-[14px] tabular-nums text-slate">{fmtAttemptAmount(a)}</span>
-                  <button type="button" aria-label="Remove attempt" onClick={() => onDelete(a.id)} className="rounded p-1.5 text-slate hover:bg-raised hover:text-apple"><Trash2 size={14} /></button>
+                  {!sel.on && <button type="button" aria-label="Remove attempt" onClick={() => del([a.id])} className="rounded p-1.5 text-slate hover:bg-raised hover:text-apple"><Trash2 size={14} /></button>}
                 </li>
               ))}
             </ul>
           </section>
         ))}
         {!shown.length && <Card className="px-4 py-10 text-center text-slate">No credit card OTP attempts in this period.</Card>}
+        {sel.on && <SelectBar count={sel.picked(shownIds).length} total={shown.length} onAll={() => sel.all(shownIds)} onCancel={sel.stop} onDelete={() => del(sel.picked(shownIds))} busy={busy} />}
       </div>
     </div>
   );

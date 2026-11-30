@@ -30,6 +30,9 @@ eq("8 other bank formats ignored for now", [P("Rs.500.00 debited from a/c **1234
 eq("9 non-ICICI OTP ignored", [P("123456 is your OTP for Rs.500 on a/c XX1234"), C("123456 is your OTP for Rs.500 on a/c XX1234")], [null, null]);
 eq("10 6-digit tail keeps last 4 only", P("ICICI Bank Acct XX123456 debited for Rs 75 on 28-Nov-26; TEA STALL credited.")?.account_last4, "3456");
 eq("11 long digit run never kept in merchant", /\d{6,}/.test(P("ICICI Bank Acct XX123 debited for Rs 75 on 28-Nov-26; 9876543210@ybl credited.")?.merchant ?? ""), false);
+eq("12 ICICI Account credit (NEFT)", pick(P("ICICI Bank Account XX741 credited:Rs. 1,13,516.00 on 27-Nov-26. Info NEFT-CHASH00067460194-GARTNE. Available Balance is Rs. 4,68,981.17."), [...K, "date_in_sms", "balance"]),
+  { type: "credit", amount: 113516, account_last4: "741", merchant: "NEFT-CHASH-GARTNE", channel: "bank", date_in_sms: "27-Nov-26", balance: 468981.17 });
+eq("13 ICICI Account credit — no long digit run in merchant", /\d{6,}/.test(P("ICICI Bank Account XX741 credited:Rs. 1,13,516.00 on 27-Nov-26. Info NEFT-CHASH00067460194-GARTNE. Available Balance is Rs. 4,68,981.17.")?.merchant ?? ""), false);
 
 // ---------------- 2. endpoints ----------------
 const sq = new DatabaseSync(":memory:");

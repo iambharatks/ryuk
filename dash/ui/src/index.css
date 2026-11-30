@@ -14,6 +14,14 @@
 @font-face { font-family: "Share Tech Mono"; font-style: normal; font-display: swap; font-weight: 400;
   src: url("@fontsource/share-tech-mono/files/share-tech-mono-latin-400-normal.woff2") format("woff2"); }
 
+/* the classic look's palette and type; html.quest (src/quest/quest.css) swaps them for the Quest look */
+:root {
+  --c-canvas: 11 11 14; --c-surface: 20 20 25; --c-raised: 27 27 34; --c-hairline: 36 36 44; --c-hover: 54 54 66;
+  --c-ink: 244 244 246; --c-slate: 142 142 154; --c-slate-dim: 94 94 106; --c-apple: 200 75 49; --c-apple-dim: 122 48 32;
+  --f-serif: "Mansalva", Georgia, serif; --f-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; --f-hand: "Mansalva", "Segoe Print", cursive;
+  --f-mono: "JetBrains Mono", ui-monospace, monospace; --f-frak: "Jacquard 24", "Grenze Gotisch", serif; --f-gothic: "Grenze Gotisch", serif;
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -30,8 +38,11 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 @media (min-width: 768px) { .page-x { padding-left: max(2rem, env(safe-area-inset-left)); padding-right: max(2rem, env(safe-area-inset-right)); } }
 @media (min-width: 1280px) { .page-x { padding-left: 3rem; padding-right: 3rem; } }
 .safe-pad { padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
-.sticky-day { top: calc(118px + env(safe-area-inset-top)); }
-@media (min-width: 1024px) { .sticky-day { top: calc(72px + env(safe-area-inset-top)); } }
+/* mobile: single header row; desktop: same */
+.sticky-day { top: calc(58px + env(safe-area-inset-top)); }
+/* main content needs to clear the mobile bottom bar */
+.main-pb { padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .main-pb { padding-bottom: calc(2rem + env(safe-area-inset-bottom)); } }
 /* iOS zooms the page into any field under 16px; the big handwriting fields are already larger */
 @supports (-webkit-touch-callout: none) {
   input:not(.dn-hand):not([type="checkbox"]):not([type="file"]), textarea:not(.sticky-input), select { font-size: 16px !important; }
@@ -679,11 +690,11 @@ html.is-dragging-something, html.is-dragging-something * { -webkit-user-select: 
 }
 .poster-quote .poster-cap { text-align: center; font-family: "JetBrains Mono", monospace; font-size: 10px; letter-spacing: .18em; text-transform: uppercase; color: rgba(26,26,46,.6); }
 .poster-x {
-  position: absolute; top: 4px; right: 4px; z-index: 4; display: flex; align-items: center; justify-content: center;
-  width: 44px; height: 44px; border-radius: 999px; background: rgba(13,10,15,.7); color: #ECE5D3;
+  position: absolute; top: 6px; right: 6px; z-index: 4; display: flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 999px; background: rgba(13,10,15,.5); color: rgba(236,229,211,.7);
 }
-@media (hover: hover) { .poster-x { width: 28px; height: 28px; opacity: 0; transition: opacity .15s; } .poster:hover .poster-x, .poster-x:focus-visible { opacity: 1; } }
-.poster-x:hover { background: #8a1c12; }
+@media (hover: hover) { .poster-x { opacity: 0; transition: opacity .15s; } .poster:hover .poster-x, .poster-x:focus-visible { opacity: 1; } }
+.poster-x:hover { background: #8a1c12; color: #ECE5D3; }
 .poster-add {
   align-items: center; justify-content: center; gap: 6px; min-height: 180px; background: transparent;
   border: 1.5px dashed rgba(236,229,211,.28); color: rgba(236,229,211,.5); box-shadow: none; transform: none;
@@ -709,3 +720,6 @@ html.is-dragging-something, html.is-dragging-something * { -webkit-user-select: 
   .sticky-strike path { stroke-dashoffset: 0; }
   .sticky-leave, .poster-leave { opacity: 0; }
 }
+
+/* a line picked for erasing on the Page */
+.dn-picked { background: linear-gradient(90deg, transparent 0, rgba(200,75,49,.10) 12%, rgba(200,75,49,.10) 100%); }

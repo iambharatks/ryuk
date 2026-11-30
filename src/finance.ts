@@ -30,7 +30,10 @@ const BLACKLIST = /\b(OTP|PIN|password|CVV|expiry|verification|passcode|activate
 // 1. ICICI Bank Acct XX741 debited for Rs 3388.00 on 28-Nov-26; Shyam medical s credited. UPI:6332...
 const ICICI_DEBIT = /\bICICI\s+Bank\s+Acct\s+[*xX]*(\d{3,6})\s+(debited)\s+for\s+(?:INR|Rs\.?|₹)\s?([\d,]+(?:\.\d{1,2})?)\s+on\s+(\d{1,2}[\/\-][A-Za-z]{3,}(?:[\/\-]?\d{2,4})?|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\s*;\s*((?:[^;.\n]|\.(?!\s))+?)\s+credited\b/i;
 
-// 2. 353960 is One-Time Password for INR 23999.01 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000.
+// 2. ICICI Bank Account XX741 credited:Rs. 1,13,516.00 on 27-Nov-26. Info NEFT-CHASH00067460194-GARTNE. Available Balance is Rs. 4,68,981.17.
+const ICICI_CREDIT = /\bICICI\s+Bank\s+Account\s+[*xX]*(\d{3,6})\s+(credited):(?:Rs\.?|INR|₹)\s?([\d,]+(?:\.\d{1,2})?)\s+on\s+(\d{1,2}[\/\-][A-Za-z]{3,}(?:[\/\-]?\d{2,4})?|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\.\s+Info\s+([^.\n]+)\.?\s*(?:Available\s+Balance\s+is\s+(?:Rs\.?|₹)\s?([\d,]+(?:\.\d{1,2})?))?/i;
+
+// 3. 353960 is One-Time Password for INR 23999.01 transaction towards ANTHROPIC using ICICI Bank Credit Card XX7000.
 const ICICI_CC_OTP = /\bOne[- ]Time\s+Password\s+for\s+([A-Z]{3}|Rs\.?|₹)\s?([\d,]+(?:\.\d{1,2})?)\s+transaction\s+towards\s+(.+?)\s+using\s+ICICI\s+Bank\s+Credit\s+Card\s+[*xX]*(\d{3,6})\b/i;
 
 const toAmount = (s: string) => Number(s.replace(/,/g, ""));
@@ -90,22 +93,43 @@ export function splitBulk(text: string): string[] {
 export function parseBankSMS(text: string): ParsedTransaction | null {
   const t = String(text ?? "").replace(/\s+/g, " ").trim();
   if (!t || BLACKLIST.test(t)) return null;
-  const m = t.match(ICICI_DEBIT);
-  if (!m) return null;
-  const amount = toAmount(m[3]);
-  if (!Number.isFinite(amount) || amount <= 0) return null;
 
-  return {
-    type: "debit",
-    amount,
-    currency: "INR",
-    account_last4: m[1].slice(-4),
-    merchant: cleanMerchant(m[5]),
-    balance: null,
-    channel: /\bUPI\b/i.test(t) ? "upi" : "bank",
-    date_in_sms: m[4],
-    raw_direction: m[2].toLowerCase(),
-  };
+  const md = t.match(ICICI_DEBIT);
+  if (md) {
+    const amount = toAmount(md[3]);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    return {
+      type: "debit",
+      amount,
+      currency: "INR",
+      account_last4: md[1].slice(-4),
+      merchant: cleanMerchant(md[5]),
+      balance: null,
+      channel: /\bUPI\b/i.test(t) ? "upi" : "bank",
+      date_in_sms: md[4],
+      raw_direction: md[2].toLowerCase(),
+    };
+  }
+
+  const mc = t.match(ICICI_CREDIT);
+  if (mc) {
+    const amount = toAmount(mc[3]);
+    if (!Number.isFinite(amount) || amount <= 0) return null;
+    const balance = mc[6] ? toAmount(mc[6]) : null;
+    return {
+      type: "credit",
+      amount,
+      currency: "INR",
+      account_last4: mc[1].slice(-4),
+      merchant: cleanMerchant(mc[5]),
+      balance: Number.isFinite(balance ?? NaN) && (balance ?? 0) > 0 ? balance : null,
+      channel: /\bIMPS\b/i.test(t) ? "upi" : "bank",
+      date_in_sms: mc[4],
+      raw_direction: mc[2].toLowerCase(),
+    };
+  }
+
+  return null;
 }
 
 /** ICICI Credit Card OTP SMS -> attempted purchase (OTP digits and SMS text are never kept). */

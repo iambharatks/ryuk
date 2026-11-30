@@ -22,10 +22,10 @@ export interface Store {
   page(day: string): Promise<PageData>;
   writeLines(lines: { text: string; at: string }[]): Promise<string>;
   editEntry(id: number, text: string, at: string): Promise<string>;
-  eraseEntry(id: number): Promise<void>;
+  eraseEntry(id: number | number[]): Promise<void>;
   addTask(day: string, text: string): Promise<Task>;
   editTask(id: number, patch: { text?: string; done?: boolean; at?: string }): Promise<{ task: Task; reply?: string }>;
-  deleteTask(id: number): Promise<void>;
+  deleteTask(id: number | number[]): Promise<void>;
   library(): Promise<LibItem[]>;
   addItem(v: Partial<LibItem>): Promise<LibItem>;
   editItem(id: number, v: Partial<LibItem>): Promise<LibItem>;
@@ -55,10 +55,10 @@ export function apiStore(uploads: boolean): Store {
     page: (day) => call("GET", `/api/page?day=${day}`),
     writeLines: async (lines) => (await call<{ reply: string }>("POST", "/api/notepad", { lines })).reply,
     editEntry: async (id, text, at) => (await call<{ reply: string }>("PATCH", "/api/entry", { id, text, at })).reply,
-    eraseEntry: async (id) => { await call("DELETE", "/api/row", { table: "messages", id }); },
+    eraseEntry: async (id) => { await call("DELETE", "/api/row", Array.isArray(id) ? { table: "messages", ids: id } : { table: "messages", id }); },
     addTask: (day, text) => call("POST", "/api/tasks", { day, text }),
     editTask: (id, patch) => call("PATCH", "/api/tasks", { id, ...patch }),
-    deleteTask: async (id) => { await call("DELETE", "/api/tasks", { id }); },
+    deleteTask: async (id) => { await call("DELETE", "/api/tasks", Array.isArray(id) ? { ids: id } : { id }); },
     library: async () => ((await call<{ library?: LibItem[] }>("GET", "/api/data?days=1")).library ?? []),
     addItem: (v) => call("POST", "/api/library", v),
     editItem: (id, v) => call("PATCH", "/api/library", { id, ...v }),
@@ -175,7 +175,7 @@ export function demoStore(): Store {
       return `📒 ${lines.length} written in ink (demo)\n` + out.join("\n");
     },
     async editEntry(id, text, at) { await wait(); const e = entries.find((x) => x.id === id); if (!e) throw new Error("not found"); Object.assign(e, { text, received_at: at, status: "corrected", parsed: guess(text) }); return "✓ " + e.parsed[0].summary; },
-    async eraseEntry(id) { await wait(); const i = entries.findIndex((x) => x.id === id); if (i >= 0) entries.splice(i, 1); },
+    async eraseEntry(id) { await wait(); for (const one of [id].flat()) { const i = entries.findIndex((x) => x.id === one); if (i >= 0) entries.splice(i, 1); } },
     async addTask(day, text) { await wait(200); const t: Task = { id: nextId++, day, text, created_at: new Date().toISOString(), done_at: null, message_id: null, position: tasks.length + 1 }; tasks.push(t); return clone(t); },
     async editTask(id, patch) {
       await wait(); const t = tasks.find((x) => x.id === id); if (!t) throw new Error("not found");
@@ -185,7 +185,7 @@ export function demoStore(): Store {
       if (patch.done == null && patch.at && t.done_at) t.done_at = patch.at;
       return { task: clone(t), reply: patch.done ? "✓ " + guess(t.text)[0].summary : undefined };
     },
-    async deleteTask(id) { await wait(200); const i = tasks.findIndex((x) => x.id === id); if (i >= 0) tasks.splice(i, 1); },
+    async deleteTask(id) { await wait(200); for (const one of [id].flat()) { const i = tasks.findIndex((x) => x.id === one); if (i >= 0) tasks.splice(i, 1); } },
     async library() { await wait(200); return clone(lib) as LibItem[]; },
     async addItem(v) { await wait(); const now2 = new Date().toISOString(); const it = { kind: "link", status: "active", creator: null, url: null, file_key: null, mime: null, total: null, progress: null, note: null, ...v, id: nextId++, created_at: now2, updated_at: now2 } as LibItem & { _url?: string }; lib.unshift(it); return clone(it); },
     async editItem(id, v) { await wait(); const it = lib.find((x) => x.id === id)!; const { progress: _p, ...rest } = v; Object.assign(it, rest, { updated_at: new Date().toISOString() }); return clone(it); },

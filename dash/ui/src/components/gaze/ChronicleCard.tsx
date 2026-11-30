@@ -13,19 +13,19 @@ export function EventRow({ e, i = 0 }: { e: Ev; i?: number }) {
   const hasDetail = !!(e.detail && e.detail !== e.title);
   const delay = { animationDelay: `${Math.min(i, 14) * 70}ms` };
   return (
-    <li className="paper-line group relative rounded-sm transition-colors hover:bg-[rgba(140,110,70,.06)]">
-      <div className={`paper-line-row grid grid-cols-[48px_1fr] items-end gap-2 pr-1 ${hasDetail ? "" : "pressed"}`}>
-        <span className="pb-[7px] text-right font-mono text-[10.5px] tabular-nums text-paper-ghost">{hhmm(e.at)}</span>
-        <p className="ink ink-wipe truncate pb-[5px] font-hand text-[19px] leading-[1.4] md:text-[20px]"
-          style={{ ...delay, transform: `rotate(${wobble(e.table + e.id)}deg)`, transformOrigin: "left bottom" }}>
-          <span className="paper-tag" title={e.tag}>{TAG_ICON[e.tag]}</span>
+    <li className="group relative rounded-sm py-2.5 transition-colors hover:bg-raised/60">
+      <div className={`grid grid-cols-[56px_1fr] items-baseline gap-2 pr-2`}>
+        <span className="text-right font-mono text-[11px] tabular-nums text-slate">{hhmm(e.at)}</span>
+        <p className="truncate text-[14px] leading-snug text-ink"
+          style={{ ...delay }}>
+          <span className="mr-1.5 inline-flex translate-y-[1px] text-slate" title={e.tag}>{TAG_ICON[e.tag]}</span>
           {e.title}
         </p>
       </div>
       {hasDetail && (
-        <div className="paper-line-row pressed grid grid-cols-[48px_1fr] items-end gap-2 pr-1">
+        <div className="grid grid-cols-[56px_1fr] items-baseline gap-2 pr-2 pt-0.5">
           <span />
-          <p className="ink-wipe truncate pb-[7px] font-hand text-[16px] leading-[1.4] text-paper-ghost" style={delay}>{e.detail}</p>
+          <p className="truncate text-[12px] leading-snug text-slate" style={delay}>{e.detail}</p>
         </div>
       )}
     </li>

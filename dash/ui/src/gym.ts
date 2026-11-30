@@ -4,7 +4,7 @@
 export type Exercise = {
   id: number; name: string; muscle_group: string; equipment: string | null;
   default_weight_kg: number | null; default_reps: number | null; goal_weight_kg: number | null; goal_reps: number | null;
-  position: number | null; archived: number;
+  position: number | null; archived: number; routine?: string | null;
 };
 export type GymSet = {
   id: number; message_id: number | null; logged_at: string; exercise: string; muscle_group: string | null; equipment: string | null;
@@ -17,7 +17,7 @@ export interface GymStore {
   demo: boolean;
   load(): Promise<GymData>;
   logSet(s: NewSet): Promise<GymSet>;
-  deleteSet(id: number): Promise<void>;
+  deleteSet(id: number | number[]): Promise<void>;
   addExercise(e: Partial<Exercise>): Promise<Exercise>;
   editExercise(id: number, e: Partial<Exercise>): Promise<Exercise>;
 }
@@ -25,6 +25,7 @@ export interface GymStore {
 export const GROUPS = ["back", "legs", "shoulders", "chest", "arms", "core", "full_body"] as const;
 export const GROUP_LABEL: Record<string, string> = { back: "Back", legs: "Legs", shoulders: "Shoulders", chest: "Chest", arms: "Arms", core: "Core", full_body: "Full body" };
 export const EQUIPMENT = ["barbell", "dumbbell", "machine", "cable", "bodyweight", "kettlebell", "band", "other"] as const;
+export { ROUTINES, ROUTINE_LABEL, type Routine } from "../../src/routines";
 
 /** Per exercise: the last session's top set, the best set ever logged here, and when. */
 export function history(sets: GymSet[]) {
@@ -53,13 +54,14 @@ export function apiGym(): GymStore {
     demo: false,
     load: () => call("GET", "/api/gym"),
     logSet: async (s) => (await call<{ set: GymSet }>("POST", "/api/gym/set", s)).set,
-    deleteSet: async (id) => { await call("DELETE", "/api/gym/set", { id }); },
+    deleteSet: async (id) => { await call("DELETE", "/api/gym/set", Array.isArray(id) ? { ids: id } : { id }); },
     addExercise: async (e) => (await call<{ exercise: Exercise }>("POST", "/api/gym/exercise", e)).exercise,
     editExercise: async (id, e) => (await call<{ exercise: Exercise }>("PATCH", "/api/gym/exercise", { id, ...e })).exercise,
   };
 }
 
 // ---------- demo ----------
+import { splitPlan } from "../../src/routines";
 const SEED: [string, string, string, number | null, number][] = [
   ["Lat pulldown", "back", "cable", 45, 10], ["Pull-up", "back", "bodyweight", null, 8], ["Seated cable row", "back", "cable", 45, 10],
   ["Barbell row", "back", "barbell", 50, 8], ["One-arm dumbbell row", "back", "dumbbell", 20, 10], ["Deadlift", "back", "barbell", 80, 5],
@@ -73,8 +75,14 @@ export function demoGym(): GymStore {
   let id = 1, sid = 1;
   const exercises: Exercise[] = SEED.map(([name, muscle_group, equipment, w, r], i) => ({
     id: id++, name, muscle_group, equipment, default_weight_kg: w, default_reps: r,
-    goal_weight_kg: w == null ? null : Math.round(w * 1.25 / 2.5) * 2.5, goal_reps: r, position: i, archived: 0,
+    goal_weight_kg: w == null ? null : Math.round(w * 1.25 / 2.5) * 2.5, goal_reps: r, position: i, archived: 0, routine: null as string | null,
   }));
+  // your split, as migration 009 lays it out: existing ones gain a routine, the rest are added
+  for (const p of splitPlan()) {
+    const have = exercises.find((e) => e.name.toLowerCase() === p.libName.toLowerCase());
+    if (have) Object.assign(have, { routine: p.routine, position: p.position });
+    else exercises.push({ id: id++, name: p.name, muscle_group: p.group, equipment: p.equipment, default_weight_kg: null, default_reps: 10, goal_weight_kg: null, goal_reps: null, position: p.position, archived: 0, routine: p.routine });
+  }
   const sets: GymSet[] = [];
   const at = (daysAgo: number, mins: number) => new Date(Date.now() - daysAgo * 86400e3 - mins * 60e3).toISOString();
   const add = (ex: Exercise, daysAgo: number, mins: number, w: number | null, r: number, rest: number | null) =>
@@ -104,7 +112,7 @@ export function demoGym(): GymStore {
       sets.push(row); ex.default_weight_kg = s.weight_kg; ex.default_reps = s.reps;
       return clone(row);
     },
-    deleteSet: async (i) => { const k = sets.findIndex((s) => s.id === i); if (k >= 0) sets.splice(k, 1); },
+    deleteSet: async (i) => { for (const id of [i].flat()) { const k = sets.findIndex((s) => s.id === id); if (k >= 0) sets.splice(k, 1); } },
     addExercise: async (e) => {
       if (exercises.some((x) => x.name.toLowerCase() === String(e.name ?? "").toLowerCase())) throw new Error("you already have that one");
       const ex: Exercise = { id: id++, name: String(e.name), muscle_group: e.muscle_group ?? "full_body", equipment: e.equipment ?? null, default_weight_kg: e.default_weight_kg ?? null,

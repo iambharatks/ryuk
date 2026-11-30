@@ -261,28 +261,43 @@ function PinForm({ onSave, onClose, demo, prefill, upload }: {
     }
     catch (x) { setErr((x as Error).message); setBusy(false); }
   };
+  // On iOS: when the keyboard appears the visual viewport shrinks but `position:fixed` does not reflow,
+  // so the form can end up behind the keyboard. Using overflow-y:auto on the backdrop + items-start
+  // means the user can scroll to see any input, and the global visualViewport handler will scroll it in.
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm safe-pad" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-2xl border border-hairline bg-surface p-5" role="dialog" aria-label="Pin to the wall">
-        <div className="flex items-center justify-between">
-          <h3 className="font-serif text-[22px] text-ink">Pin to the wall</h3>
-          <button type="button" onClick={onClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center rounded-full text-slate hover:text-ink md:h-8 md:w-8"><X size={16} /></button>
-        </div>
-        <input autoFocus className="field" placeholder="Title (required)" maxLength={120} value={v.title} onChange={(e) => setV({ ...v, title: e.target.value })} />
-        {image ? (
-          <div className="flex items-center gap-3 rounded-xl border border-hairline p-2">
-            <img src={preview} alt="Pasted from the clipboard" className="h-14 w-14 rounded-md object-cover" />
-            <span className="flex-1 text-[12px] text-slate">Image from the clipboard</span>
-            <button type="button" onClick={() => setImage(null)} aria-label="Remove the pasted image" className="flex h-11 w-11 items-center justify-center rounded-full text-slate hover:text-ink md:h-8 md:w-8"><X size={14} /></button>
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="flex min-h-full items-start justify-center p-4" style={{ paddingTop: "max(2rem, env(safe-area-inset-top))" }}>
+        <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-2xl border border-hairline bg-surface p-5" role="dialog" aria-label="Pin to the wall">
+          <div className="flex items-center justify-between">
+            <h3 className="font-serif text-[22px] text-ink">Pin to the wall</h3>
+            <button type="button" onClick={onClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center rounded-full text-slate hover:text-ink md:h-8 md:w-8"><X size={16} /></button>
           </div>
-        ) : (
-          <input className="field" placeholder="https://image link (optional)" inputMode="url" value={v.image_url} onChange={(e) => setV({ ...v, image_url: e.target.value })} />
-        )}
-        <textarea className="field min-h-[80px]" placeholder="A quote, for a text pin (optional)" maxLength={500} value={v.quote} onChange={(e) => setV({ ...v, quote: e.target.value })} />
-        {err && <p className="text-[12px] text-apple">{err}</p>}
-        <p className="text-[11px] text-slate-dim">{demo ? "Demo mode: pins are not saved." : "A linked image is copied into your own storage when uploads are on, so the wall doesn't depend on the original site."}</p>
-        <button disabled={busy} className="btn min-h-[44px] w-full justify-center !border-apple/50 disabled:opacity-40">{busy ? "Pinning…" : "Pin it"}</button>
-      </form>
+          <input autoFocus className="field"
+            placeholder="Title (required)" maxLength={120} value={v.title}
+            onChange={(e) => setV({ ...v, title: e.target.value })}
+            onFocus={(e) => { const el = e.currentTarget; setTimeout(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }), 320); }} />
+          {image ? (
+            <div className="flex items-center gap-3 rounded-xl border border-hairline p-2">
+              <img src={preview} alt="Pasted from the clipboard" className="h-14 w-14 rounded-md object-cover" />
+              <span className="flex-1 text-[12px] text-slate">Image from the clipboard</span>
+              <button type="button" onClick={() => setImage(null)} aria-label="Remove the pasted image" className="flex h-11 w-11 items-center justify-center rounded-full text-slate hover:text-ink md:h-8 md:w-8"><X size={14} /></button>
+            </div>
+          ) : (
+            <input className="field" placeholder="https://image link (optional)" inputMode="url" value={v.image_url}
+              onChange={(e) => setV({ ...v, image_url: e.target.value })}
+              onFocus={(e) => { const el = e.currentTarget; setTimeout(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }), 320); }} />
+          )}
+          <textarea className="field min-h-[80px]" placeholder="A quote, for a text pin (optional)" maxLength={500} value={v.quote}
+            onChange={(e) => setV({ ...v, quote: e.target.value })}
+            onFocus={(e) => { const el = e.currentTarget; setTimeout(() => el.scrollIntoView({ block: "nearest", behavior: "smooth" }), 320); }} />
+          {err && <p className="text-[12px] text-apple">{err}</p>}
+          <p className="text-[11px] text-slate-dim">{demo ? "Demo mode: pins are not saved." : "A linked image is copied into your own storage when uploads are on, so the wall doesn't depend on the original site."}</p>
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className="btn min-h-[44px] flex-1 justify-center !border-hairline !text-slate">Cancel</button>
+            <button disabled={busy} className="btn min-h-[44px] flex-1 justify-center !border-apple/50 disabled:opacity-40">{busy ? "Pinning…" : "Pin it"}</button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

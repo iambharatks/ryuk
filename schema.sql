@@ -215,10 +215,27 @@ CREATE TABLE IF NOT EXISTS finance_log (
   invest_class  TEXT,                        -- INVEST_CLASSES key when category = 'investment'
   category_src  TEXT,                        -- auto | rule | manual (manual is never overwritten)
   note          TEXT,
+  enc           TEXT,                        -- vault envelope of amount/account/merchant/balance/note (plaintext copies then 0/''/NULL)
   created_at    TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_finance_date ON finance_log(date);
 CREATE INDEX IF NOT EXISTS idx_finance_category ON finance_log(category);
+
+-- Credit card attempted purchases (OTP SMS only — not confirmed/final payments, kept separate from finance_log).
+CREATE TABLE IF NOT EXISTS card_attempts (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  date        TEXT NOT NULL,               -- YYYY-MM-DD (IST, when received)
+  time        TEXT,                        -- HH:MM (IST)
+  amount      REAL NOT NULL,
+  currency    TEXT NOT NULL DEFAULT 'INR', -- INR | USD | ...
+  card_last4  TEXT NOT NULL,               -- last 4 digits only
+  merchant    TEXT,
+  source      TEXT DEFAULT 'sms',
+  sms_hash    TEXT UNIQUE,
+  enc         TEXT,                        -- vault envelope of amount/card_last4/merchant
+  created_at  TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_card_attempts_date ON card_attempts(date);
 
 -- "Always file merchant X as Y": substring of the merchant, case-insensitive. Applied at ingest and on re-classify.
 CREATE TABLE IF NOT EXISTS finance_rules (
@@ -252,6 +269,7 @@ CREATE TABLE IF NOT EXISTS health_log (
   running_power         REAL,
   running_stride_length REAL,
   raw_json              TEXT,                   -- the last payload, for debugging
+  enc                   TEXT,                   -- JSON {field: vault envelope}; with a vault the columns above stay NULL
   created_at            TEXT DEFAULT (datetime('now'))
 );
 
@@ -370,3 +388,122 @@ CREATE TABLE IF NOT EXISTS auth_throttle (
   n             INTEGER NOT NULL,
   window_start  INTEGER NOT NULL
 );
+
+-- ================= Vault: encryption keys for money and health (src/vault.ts, docs/SECURITY.md) =================
+-- Only the PUBLIC key is usable by the Workers. The private key is stored wrapped twice: with a key derived from
+-- the owner's passphrase (PBKDF2-SHA256, 600k) and with the one-time recovery key. Neither secret is ever sent here.
+CREATE TABLE IF NOT EXISTS vault (
+  id                INTEGER PRIMARY KEY CHECK (id = 1),
+  public_key        TEXT NOT NULL,            -- P-256 public key, raw, base64url
+  wrapped_pass      TEXT NOT NULL,            -- JSON {kdf, iter, salt, iv, ct}: private key under the passphrase
+  wrapped_recovery  TEXT NOT NULL,            -- JSON {kdf, salt, iv, ct}: private key under the recovery key
+  created_at        TEXT DEFAULT (datetime('now')),
+  updated_at        TEXT
+);
+
+-- ================= Telegram modes (/money) =================
+CREATE TABLE IF NOT EXISTS chat_mode (
+  id       INTEGER PRIMARY KEY CHECK (id = 1),
+  mode     TEXT NOT NULL,                     -- money
+  since    TEXT NOT NULL,
+  last_at  TEXT NOT NULL                      -- idle 15 min → the mode ends by itself
+);
+
+-- ================= Gym: your exercise library for one-tap logging (sets land in `strength`) =================
+CREATE TABLE IF NOT EXISTS exercises (
+  id                 INTEGER PRIMARY KEY,
+  name               TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  muscle_group       TEXT NOT NULL,           -- back | legs | shoulders | chest | arms | core | full_body
+  equipment          TEXT,                    -- barbell | dumbbell | machine | cable | bodyweight | kettlebell | band | other
+  default_weight_kg  REAL,
+  default_reps       INTEGER,
+  goal_weight_kg     REAL,                    -- your target top set
+  goal_reps          INTEGER,
+  position           INTEGER,
+  archived           INTEGER NOT NULL DEFAULT 0,
+  created_at         TEXT DEFAULT (datetime('now')),
+  routine            TEXT                     -- push | pull | legs | extras (migration 009)
+);
+INSERT OR IGNORE INTO exercises (name, muscle_group, equipment, default_weight_kg, default_reps, position) VALUES
+  ('Lat pulldown', 'back', 'cable', 45, 10, 10), ('Pull-up', 'back', 'bodyweight', NULL, 8, 11),
+  ('Seated cable row', 'back', 'cable', 45, 10, 12), ('Barbell row', 'back', 'barbell', 50, 8, 13),
+  ('One-arm dumbbell row', 'back', 'dumbbell', 20, 10, 14), ('T-bar row', 'back', 'machine', 40, 8, 15),
+  ('Straight-arm pulldown', 'back', 'cable', 25, 12, 16), ('Deadlift', 'back', 'barbell', 80, 5, 17),
+  ('Back extension', 'back', 'bodyweight', NULL, 12, 18),
+  ('Barbell squat', 'legs', 'barbell', 70, 8, 20), ('Leg press', 'legs', 'machine', 120, 10, 21),
+  ('Romanian deadlift', 'legs', 'barbell', 60, 8, 22), ('Leg extension', 'legs', 'machine', 35, 12, 23),
+  ('Lying leg curl', 'legs', 'machine', 30, 12, 24), ('Bulgarian split squat', 'legs', 'dumbbell', 12, 10, 25),
+  ('Walking lunge', 'legs', 'dumbbell', 12, 12, 26), ('Hip thrust', 'legs', 'barbell', 60, 10, 27),
+  ('Standing calf raise', 'legs', 'machine', 40, 15, 28),
+  ('Overhead press', 'shoulders', 'barbell', 35, 8, 30), ('Seated dumbbell press', 'shoulders', 'dumbbell', 16, 10, 31),
+  ('Lateral raise', 'shoulders', 'dumbbell', 8, 15, 32), ('Cable lateral raise', 'shoulders', 'cable', 7.5, 15, 33),
+  ('Rear delt fly', 'shoulders', 'dumbbell', 6, 15, 34), ('Face pull', 'shoulders', 'cable', 20, 15, 35),
+  ('Arnold press', 'shoulders', 'dumbbell', 14, 10, 36), ('Front raise', 'shoulders', 'dumbbell', 8, 12, 37),
+  ('Dumbbell shrug', 'shoulders', 'dumbbell', 24, 12, 38);
+-- routines (migration 009)
+INSERT OR IGNORE INTO exercises (name, muscle_group, equipment, routine, position) VALUES
+  ('Jump Rope', 'full_body', 'other', 'push', 100),
+  ('Incline Dumbbell Press', 'chest', 'dumbbell', 'push', 101),
+  ('Flat Barbell Bench Press', 'chest', 'barbell', 'push', 102),
+  ('Cable Flyes', 'chest', 'cable', 'push', 103),
+  ('Machine Chest Fly', 'chest', 'machine', 'push', 104),
+  ('Tricep Dips', 'arms', 'bodyweight', 'push', 105),
+  ('Close-grip Bench Press', 'arms', 'barbell', 'push', 106),
+  ('Overhead Cable Tricep Extension', 'arms', 'cable', 'push', 107),
+  ('Skull Crushers', 'arms', 'barbell', 'push', 108),
+  ('Tricep Pushdowns', 'arms', 'cable', 'push', 109),
+  ('V-grip Lat Pulldowns', 'back', 'cable', 'pull', 201),
+  ('Wide-grip Lat Pulldowns', 'back', 'cable', 'pull', 202),
+  ('Machine Rows', 'back', 'machine', 'pull', 204),
+  ('Cable Curls', 'arms', 'cable', 'pull', 206),
+  ('Incline Dumbbell Curls', 'arms', 'dumbbell', 'pull', 207),
+  ('Cable Hammer Curls', 'arms', 'cable', 'pull', 208),
+  ('Single-arm Rear Delt Fly', 'shoulders', 'cable', 'pull', 209),
+  ('Pendulum Squats', 'legs', 'machine', 'legs', 303),
+  ('Kettlebell Deficit Deadlifts', 'back', 'kettlebell', 'extras', 400),
+  ('Kettlebell Swings', 'full_body', 'kettlebell', 'extras', 401),
+  ('Kettlebell Clean and Press', 'full_body', 'kettlebell', 'extras', 402),
+  ('Tibialis Raises', 'legs', 'bodyweight', 'extras', 403),
+  ('Wrist Curls', 'arms', 'dumbbell', 'extras', 404),
+  ('Reverse Wrist Curls', 'arms', 'dumbbell', 'extras', 405),
+  ('Push-ups', 'chest', 'bodyweight', 'extras', 406),
+  ('Pistol Squats', 'legs', 'bodyweight', 'extras', 407);
+UPDATE exercises SET routine = 'push', position = 100 WHERE name = 'Jump Rope' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 101 WHERE name = 'Incline Dumbbell Press' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 102 WHERE name = 'Flat Barbell Bench Press' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 103 WHERE name = 'Cable Flyes' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 104 WHERE name = 'Machine Chest Fly' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 105 WHERE name = 'Tricep Dips' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 106 WHERE name = 'Close-grip Bench Press' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 107 WHERE name = 'Overhead Cable Tricep Extension' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 108 WHERE name = 'Skull Crushers' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 109 WHERE name = 'Tricep Pushdowns' COLLATE NOCASE;
+UPDATE exercises SET routine = 'push', position = 110 WHERE name = 'Cable lateral raise' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 200 WHERE name = 'Pull-up' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 201 WHERE name = 'V-grip Lat Pulldowns' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 202 WHERE name = 'Wide-grip Lat Pulldowns' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 203 WHERE name = 'Barbell row' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 204 WHERE name = 'Machine Rows' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 205 WHERE name = 'Straight-arm pulldown' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 206 WHERE name = 'Cable Curls' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 207 WHERE name = 'Incline Dumbbell Curls' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 208 WHERE name = 'Cable Hammer Curls' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 209 WHERE name = 'Single-arm Rear Delt Fly' COLLATE NOCASE;
+UPDATE exercises SET routine = 'pull', position = 210 WHERE name = 'Face pull' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 300 WHERE name = 'Barbell squat' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 301 WHERE name = 'Walking lunge' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 302 WHERE name = 'Bulgarian split squat' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 303 WHERE name = 'Pendulum Squats' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 304 WHERE name = 'Romanian deadlift' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 305 WHERE name = 'Leg extension' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 306 WHERE name = 'Lying leg curl' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 307 WHERE name = 'Standing calf raise' COLLATE NOCASE;
+UPDATE exercises SET routine = 'legs', position = 308 WHERE name = 'Front raise' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 400 WHERE name = 'Kettlebell Deficit Deadlifts' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 401 WHERE name = 'Kettlebell Swings' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 402 WHERE name = 'Kettlebell Clean and Press' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 403 WHERE name = 'Tibialis Raises' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 404 WHERE name = 'Wrist Curls' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 405 WHERE name = 'Reverse Wrist Curls' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 406 WHERE name = 'Push-ups' COLLATE NOCASE;
+UPDATE exercises SET routine = 'extras', position = 407 WHERE name = 'Pistol Squats' COLLATE NOCASE;

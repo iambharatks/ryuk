@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SelectBar, SelectButton, Tick, confirmDialog, plural, useSelection } from "./select";
 import { Search, Trash2 } from "lucide-react";
 import { Data, Ev, allEvents, byDay, avgByDay, dayKey, lastDays, prettyDay, seriesOf } from "../data";
 import { ACCENT, Card, CardHead, Legend, Lines, SERIES, StackedBars, fmt } from "./ui";
@@ -85,13 +86,25 @@ const DATE_COLS = new Set(["logged_at", "created_at", "received_at"]);
 const fmtDate = (iso: string) => new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
 export function VaultView({ data, onEdit, onDelete }: {
-  data: Data; onEdit: (table: string, id: number, field: string, value: string) => Promise<void>; onDelete: (table: string, id: number) => Promise<void>;
+  data: Data; onEdit: (table: string, id: number, field: string, value: string) => Promise<void>; onDelete: (table: string, ids: number[]) => Promise<void>;
 }) {
   const [tab, setTab] = useState(TABS[0]);
   const [q, setQ] = useState("");
-  const [erasing, setErasing] = useState<number | null>(null);
-  const erase = (id: number) => { setErasing(id); setTimeout(() => { onDelete(String(tab.table), id); setErasing(null); }, 700); };
+  const [erasing, setErasing] = useState<Set<number>>(new Set());
+  const sel = useSelection<number>();
   const rows = ((data[tab.table] as any[]) ?? []).filter((r) => !q || tab.cols.some((c) => String(r[c] ?? "").toLowerCase().includes(q.toLowerCase())));
+  const isMsg = tab.table === "messages";
+  const erase = async (ids: number[]) => {
+    if (!ids.length) return;
+    const yes = await confirmDialog({
+      title: ids.length === 1 ? (isMsg ? "Erase this message?" : "Erase this entry?") : `Erase ${plural(ids.length, isMsg ? "message" : "entry", isMsg ? "messages" : "entries")}?`,
+      body: isMsg ? "Every entry written from them goes too. D1 keeps 7 days of history if you need it back." : "It leaves the notebook. D1 keeps 7 days of history if you need it back.",
+      confirm: "Erase",
+    });
+    if (!yes) return;
+    setErasing(new Set(ids));
+    setTimeout(async () => { await onDelete(String(tab.table), ids); setErasing(new Set()); sel.stop(); }, 650);
+  };
   const review = data.messages.filter((m) => m.status === "needs_review").length;
   const editable = tab.editable ?? tab.cols.filter((c) => !DATE_COLS.has(c));
   return (
@@ -99,40 +112,46 @@ export function VaultView({ data, onEdit, onDelete }: {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1">
           {TABS.map((t) => (
-            <button key={t.label} onClick={() => setTab(t)} className={`chip !py-1.5 !px-3 ${tab.label === t.label ? "!border-apple/60 !text-ink" : ""}`}>
+            <button key={t.label} onClick={() => { setTab(t); sel.stop(); }} className={`chip !py-1.5 !px-3 ${tab.label === t.label ? "!border-apple/60 !text-ink" : ""}`}>
               {t.label} <span className="text-slate-dim">{((data[t.table] as any[]) ?? []).length}</span>
               {t.table === "messages" && review > 0 && <span className="ml-1 text-apple">· {review} review</span>}
             </button>
           ))}
         </div>
-        <label className="relative lg:w-64">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate" />
-          <input className="field !pl-9" placeholder={`Filter ${tab.label.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} />
-        </label>
+        <div className="flex items-center gap-2">
+          <label className="relative flex-1 lg:w-64">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate" />
+            <input className="field !pl-9" placeholder={`Filter ${tab.label.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} />
+          </label>
+          <SelectButton on={sel.on} onClick={() => (sel.on ? sel.stop() : sel.start())} />
+        </div>
       </div>
-      <p className="mt-3 font-mono text-[10.5px] text-slate-dim">Click a cell to amend it · Enter saves · Esc cancels. Amended entries are marked; the original words stay in Messages.</p>
+      <p className="mt-3 font-mono text-[10.5px] text-slate-dim">{sel.on ? "Tick rows, or tap a row to tick it · Esc stops selecting." : "Click a cell to amend it · Enter saves · Esc cancels. Amended entries are marked; the original words stay in Messages."}</p>
       <Card className="mt-4 overflow-x-auto">
         <table className="w-full min-w-[640px] text-left text-[13px]">
           <thead>
             <tr className="border-b border-hairline">
-              {tab.cols.map((c) => <th key={c} className="eyebrow !text-[9.5px] whitespace-nowrap px-4 py-3 font-normal">{LABEL[c] ?? c.replace(/_/g, " ")}</th>)}
+              {sel.on && <th className="w-10 pl-4"><button type="button" aria-label="Select all shown" onClick={() => sel.all(rows.map((r) => r.id))}><Tick on={rows.length > 0 && rows.every((r) => sel.has(r.id))} /></button></th>}
+              {tab.cols.map((c) => <th key={c} className="whitespace-nowrap px-4 py-3 font-mono text-[11px] font-medium uppercase tracking-[0.1em] text-slate">{LABEL[c] ?? c.replace(/_/g, " ")}</th>)}
               <th className="w-10" />
             </tr>
           </thead>
           <tbody className="divide-y divide-hairline">
             {rows.map((r) => (
-              <tr key={r.id} className={`group hover:bg-raised/60 ${erasing === r.id ? "erasing" : ""}`}>
+              <tr key={r.id} className={`group hover:bg-raised ${erasing.has(r.id) ? "erasing" : ""} ${sel.on ? "cursor-pointer select-none" : ""} ${sel.has(r.id) ? "bg-apple/[.07]" : ""}`}
+                onClick={sel.on ? () => sel.toggle(r.id) : undefined}>
+                {sel.on && <td className="pl-4 py-2.5 align-top"><Tick on={sel.has(r.id)} className="mt-px" /></td>}
                 {tab.cols.map((c) => {
                   const canEdit = editable.includes(c);
                   const shown = DATE_COLS.has(c) ? fmtDate(r[c]) : c === "avg_pace_sec_km" ? fmtPace(r[c]) : r[c] ?? "";
-                  const cls = `px-4 py-2.5 align-top ${NUMERIC.has(c) || DATE_COLS.has(c) ? "font-mono tabular-nums text-[12px]" : ""} ${c === "status" && r[c] === "needs_review" ? "text-apple" : ""} ${DATE_COLS.has(c) ? "text-slate whitespace-nowrap" : "text-ink"}`;
-                  return canEdit
+                  const cls = `px-4 py-2.5 align-top text-[13px] ${NUMERIC.has(c) || DATE_COLS.has(c) ? "tabular-nums" : ""} ${c === "status" && r[c] === "needs_review" ? "text-apple" : ""} ${DATE_COLS.has(c) ? "text-slate-dim whitespace-nowrap font-mono text-[12px]" : "text-ink"}`;
+                  return canEdit && !sel.on
                     ? <EditableCell key={c} className={cls} value={String(shown)} onSave={(v) => onEdit(String(tab.table), r.id, c, c === "avg_pace_sec_km" ? paceToSec(v) : v)} />
                     : <td key={c} className={cls}>{String(shown)}</td>;
                 })}
                 <td className="px-2 py-2 text-right">
                   <button aria-label="Erase row" className="rounded-lg p-1.5 text-slate-dim opacity-60 transition hover:bg-apple/10 hover:text-apple group-hover:opacity-100"
-                    onClick={() => confirm(tab.table === "messages" ? "Erase this message and every entry written from it?" : "Erase this entry from the notebook?") && erase(r.id)}>
+                    onClick={(e) => { e.stopPropagation(); erase([r.id]); }}>
                     <Trash2 size={14} />
                   </button>
                 </td>
@@ -142,6 +161,8 @@ export function VaultView({ data, onEdit, onDelete }: {
           </tbody>
         </table>
       </Card>
+      {sel.on && <SelectBar count={sel.picked(rows.map((r) => r.id)).length} total={rows.length} onAll={() => sel.all(rows.map((r) => r.id))}
+        onCancel={sel.stop} busy={erasing.size > 0} onDelete={() => erase(sel.picked(rows.map((r) => r.id)))} />}
     </div>
   );
 }
@@ -191,10 +212,10 @@ export function TelemetryView({ data, days, setDays, onOpenEyes }: { data: Data;
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-serif text-[20px] italic text-slate">The last {span} days, as the shinigami sees them.</p>
+        <p className="font-serif text-[20px] italic text-slate">The last {span} days.</p>
         <div className="flex gap-1">
           <button onClick={onOpenEyes} className="group chip !py-1.5 !px-3 inline-flex items-center gap-2 !border-apple/60 !text-apple hover:!bg-apple/10">
-            <ShinigamiEye size={11} />Open the eyes
+            <ShinigamiEye size={11} />Full overlay
           </button>
           {[7, 30, 90].map((n) => <button key={n} onClick={() => setDays(n)} className={`chip !py-1.5 !px-3 ${span === n ? "!border-apple/60 !text-ink" : ""}`}>{n}d</button>)}
         </div>
@@ -202,7 +223,7 @@ export function TelemetryView({ data, days, setDays, onOpenEyes }: { data: Data;
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         {kpis.map(([l, v, u]) => (
           <Card key={l} className="p-5"><div className="eyebrow">{l}</div>
-            <div className="eyes-num mt-3 font-serif text-[40px] leading-none text-ink transition-colors duration-700"><Scramble key={`${v}-${eyes}`} value={String(v)} /></div>
+            <div className="eyes-num mt-3 font-mono text-[36px] tabular-nums leading-none text-ink transition-colors duration-700"><Scramble key={`${v}-${eyes}`} value={String(v)} /></div>
             <div className="mt-1 font-mono text-[10.5px] text-slate">{u}</div></Card>
         ))}
       </div>

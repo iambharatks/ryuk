@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { confirmDialog } from "./select";
 import { BookOpen, Bookmark, ExternalLink, FileText, Film, Headphones, Image as ImageIcon, Link2, Pencil, Play, Plus, Trash2, Upload, X } from "lucide-react";
 import type { LibItem, LibKind, Store } from "../store";
 
@@ -225,13 +226,12 @@ export function Shelf({ store, onChanged }: { store: Store; onChanged?: () => vo
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<LibItem | null>(null);
   const [viewing, setViewing] = useState<LibItem | null>(null);
-  const [armDel, setArmDel] = useState<number | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => { store.library().then(setItems).catch((e) => { setErr((e as Error).message); setItems([]); }); }, [store]);
   const upsert = (i: LibItem) => { setItems((xs) => { const has = xs?.some((x) => x.id === i.id); return has ? xs!.map((x) => (x.id === i.id ? i : x)) : [i, ...(xs ?? [])]; }); onChanged?.(); };
   const shown = useMemo(() => (items ?? []).filter((i) => filter === "all" || i.status === filter || (filter === "active" && i.status === "paused")), [items, filter]);
   const del = async (i: LibItem) => {
-    if (armDel !== i.id) { setArmDel(i.id); setTimeout(() => setArmDel((x) => (x === i.id ? null : x)), 3000); return; }
+    if (!(await confirmDialog({ title: `Delete “${i.title}” from the shelf?`, body: `Its progress history${i.file_key ? " and uploaded file go" : " goes"} too. Reading time already in your day logs stays.` }))) return;
     try { await store.deleteItem(i.id); setItems((xs) => xs?.filter((x) => x.id !== i.id) ?? null); onChanged?.(); } catch (e) { setErr((e as Error).message); }
   };
 
@@ -250,9 +250,9 @@ export function Shelf({ store, onChanged }: { store: Store; onChanged?: () => vo
       {adding && <Editor store={store} onCancel={() => setAdding(false)} onDone={(i) => { upsert(i); setAdding(false); }} />}
       {editing && <Editor key={editing.id} store={store} item={editing} onCancel={() => setEditing(null)} onDone={(i) => { upsert(i); setEditing(null); }} />}
       {err && <p className="mb-4 font-mono text-[12px] text-apple">⚠ {err}</p>}
-      {!items && <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="card aspect-[3/4] animate-pulse" />)}</div>}
+      {!items && <div className="grid grid-cols-3 gap-2 md:grid-cols-3 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="card aspect-[3/4] animate-pulse" />)}</div>}
       {items && !shown.length && <div className="card p-10 text-center text-sm text-slate">Nothing here yet. Add a book with its current page, a PDF, a video with a timestamp, an image or a link.</div>}
-      <div className="grid grid-cols-1 gap-4 min-[480px]:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+      <div className="grid grid-cols-3 gap-2 md:grid-cols-3 lg:grid-cols-4">
         {shown.map((i) => {
           const src = store.fileUrl(i);
           const p = pct(i);
@@ -284,8 +284,8 @@ export function Shelf({ store, onChanged }: { store: Store; onChanged?: () => vo
                   <div className="ml-auto flex gap-1">
                     {i.url && i.file_key && <a className="btn !px-2 !py-1" href={i.url} target="_blank" rel="noopener noreferrer" aria-label="Open link"><ExternalLink size={12} /></a>}
                     <button className="btn !px-2 !py-1" onClick={() => { setAdding(false); setEditing(i); window.scrollTo({ top: 0, behavior: "smooth" }); }} aria-label="Edit"><Pencil size={12} /></button>
-                    <button className={`btn !px-2 !py-1 ${armDel === i.id ? "!border-apple/70 text-apple" : ""}`} onClick={() => del(i)} aria-label={armDel === i.id ? "Tap again to delete" : "Delete"}>
-                      {armDel === i.id ? <span className="font-mono text-[10px]">sure?</span> : <Trash2 size={12} />}
+                    <button className="btn !px-2 !py-1 hover:!border-apple/70 hover:text-apple" onClick={() => del(i)} aria-label="Delete">
+                      <Trash2 size={12} />
                     </button>
                   </div>
                 </div>

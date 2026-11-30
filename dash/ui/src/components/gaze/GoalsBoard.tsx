@@ -241,6 +241,7 @@ export function GoalsBoard({ store }: { store: Store }) {
                 ref={(el) => { if (el) { el.style.height = "0px"; el.style.height = `${el.scrollHeight}px`; } }}
                 onChange={(e) => setDraft(e.target.value.replace(/\n/g, ""))}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { setDraft(""); setAdding(false); } }}
+                onFocus={(e) => { const el = e.currentTarget; setTimeout(() => el.scrollIntoView({ block: "center", behavior: "smooth" }), 320); }}
                 onBlur={save} placeholder="a goal…" className="sticky-input" />
               {draft.length > MAX_TEXT - 30 && <span className="sticky-count">{MAX_TEXT - draft.length}</span>}
             </div>

@@ -23,6 +23,9 @@ Cron 30 16 * * * (22:00 IST) ──▶ daily summary to Telegram
 - `dash/ui/src/store.ts`: API store and in-memory demo store with the same interface.
 - Finance: `src/finance.ts` (`parseBankSMS`, pure regex: amount + direction + account required, OTP/PIN blacklist) + `src/ingest.ts` (auth, keyed-hash dedupe, insert). Unparsed SMS are dropped, never sent to Gemini; the SMS text is never stored. Every /ingest, /ingest/finance, /ingest/sms request is treated as an SMS.
 - Money (dashboard view, `dash/ui/src/components/Coin.tsx` + `dash/ui/src/coin.ts`, API `dash/src/coin.ts` under `/api/coin*`): finance kept apart from the daily logs. `src/classify.ts` files each transaction (your `finance_rules` first, then built-in keyword lists) into a category, or `investment` + an investment class (mutual_fund, stocks, gold, fd_rd, retirement, crypto…); runs at SMS ingest and on re-classify, plain code only. `category_src` = auto | rule | manual; manual is never overwritten. Budgets in `finance_budgets`. CSV/JSON export via `/api/coin/export` (formula cells defused, no SMS hash). Hand-added entries have `source='manual'`, no sms_hash.
+- Vault (docs/SECURITY.md): `src/vault.ts` envelope encryption (ECDH P-256 + HKDF + AES-256-GCM), Workers hold only the public key (`vault` table). Sealed with a vault: finance_log/card_attempts amount, account/card last4, merchant, balance, note (`enc`, readable copies 0/''/NULL); health_log every value (`enc` JSON per field, merged with json_patch). Owner's private key wrapped by passphrase (PBKDF2 600k) + recovery key; unlocked only in the browser (`dash/ui/src/vault.ts`, non-extractable). With a vault, totals/re-filing/rule-apply/export run in the browser; server refuses readable money fields. `src/privacy.ts` masks phones/emails/UPI digits in payee names.
+- Telegram `/money` (src/index.ts `handleMoney`): bank messages → `recordFinance()` (same path as the Shortcut), never Gemini, never stored as messages, deleted from the chat, reply without amounts; `/done` or 15 min idle ends it; `chat_mode` table. Bot logs never contain message text.
+- Gym (`dash/src/gym.ts`, `dash/ui/src/components/Health.tsx`, `dash/ui/src/gym.ts`): `exercises` library (seeded back/legs/shoulders), one-tap sets → `strength` + a `messages` line (model 'gym'), rest from the previous set, defaults remembered; Health view + Page quick-set button.
 - Health: `src/health.ts` maps Shortcut keys (camelCase or snake_case, e.g. excerciseMinutes) to `health_log` columns via `KEY_MAP`; one row per IST day, later syncs fill in but never blank values.
 - Ingest auth: `Authorization: Bearer <key>` (X-Ryuk-Key also accepted), constant-time compare.
 - Dashboard sign-in (see docs/AUTH.md): `dash/src/auth.ts` + `dash/src/login.ts`. Website: passkeys only (WebAuthn via @simplewebauthn/server). iOS app: Secure Enclave P-256 key (Face ID), paired once with a 6-digit code from the signed-in website (`/auth/pair/start` → `/auth/device/pair`), then `/auth/device/challenge` + `/auth/device/login` each launch. Session cookie `__Host-ryuk` (HttpOnly, Secure, SameSite=Lax; 30 days idle, 90 absolute; only SHA-256 stored). Writes from another Origin refused. Cloudflare Access JWTs and service tokens are NOT accepted.
@@ -74,6 +77,8 @@ npx wrangler tail                 # live logs
 See HANDOFF.md for what is done and what is next.
 
 ## Project skills (in .claude/skills/)
+- `ryuk-debug` — fast, minimal-token triage and D1/Shortcut/Worker diagnostics.
+- `ryuk-optimize` — D1/Gemini/bundle free-tier optimizations and minimal-token file map.
 - `ryuk-deploy` — safe deploy/secret/schema routine.
 - `ryuk-sms-format` — teach the parser a new bank SMS format.
 - `ryuk-new-log-type` — add a new kind of life log end to end (Gemini → table → dashboard).

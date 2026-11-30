@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Feather, PenLine, Square, Trash2, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Dumbbell, Feather, PenLine, Square, Trash2, X } from "lucide-react";
 import type { Entry, PageData, Store, Task } from "../store";
 import { istDay } from "../store";
 import { MiniApple, RULES, Watcher } from "./Lore";
+import { SelectBar, SelectButton, Tick, confirmDialog, plural, useLongPress, useSelection } from "./select";
+import type { GymStore } from "../gym";
 
 /**
  * The daily page. One page per day. Lines you write are stamped with the time you START writing them,
@@ -23,8 +25,6 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const DKEY = "ryuk.page.drafts.v1";
 const loadDrafts = (): Draft[] => { try { const v = JSON.parse(localStorage.getItem(DKEY) || "[]"); return Array.isArray(v) ? v.filter((d) => d && d.text && Number.isFinite(d.at)) : []; } catch { return []; } };
 const saveDrafts = (d: Draft[]) => { try { localStorage.setItem(DKEY, JSON.stringify(d)); } catch { /* memory only */ } };
-const pref = (k: string, d: boolean) => { try { const v = localStorage.getItem(k); return v == null ? d : v === "1"; } catch { return d; } };
-const setPref = (k: string, v: boolean) => { try { localStorage.setItem(k, v ? "1" : "0"); } catch { /* */ } };
 const durFor = (text: string) => `${Math.min(1700, 260 + text.length * 32)}ms`;
 const TABLE_LABEL: Record<string, string> = { strength: "lift", cardio: "move", meals: "meal", water: "water", sleep: "sleep", time_log: "time", checkins: "state", body: "body", notes: "note" };
 
@@ -49,7 +49,7 @@ function HandBox({ done }: { done: boolean }) {
   );
 }
 
-export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Store; onChanged?: () => void; onApple?: () => void; write?: number }) {
+export function DeathPage({ store, gym, onChanged, onApple, write = 0 }: { store: Store; gym?: GymStore; onChanged?: () => void; onApple?: () => void; write?: number }) {
   const today = istDay();
   const [day, setDay] = useState(today);
   // page turn: a snapshot of the page being left rides on a leaf that turns on the spine
@@ -70,7 +70,7 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
   const [text, setText] = useState("");
   const [startAt, setStartAt] = useState<number | null>(null);
   const [taskMode, setTaskMode] = useState(false);
-  const [autoInk, setAutoInk] = useState(() => pref("ryuk.page.autoink", false));
+  const [autoInk] = useState(true);
   const [busy, setBusy] = useState(false);
   const [reply, setReply] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());          // ids to animate as being written
@@ -79,6 +79,9 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
   const [struck, setStruck] = useState<Set<number>>(new Set());         // tasks just kept (animate the line)
   const [editing, setEditing] = useState<Editing>(null);
   const [now, setNow] = useState(Date.now());
+  const [todaySets, setTodaySets] = useState<GymSet[]>([]);
+  const sel = useSelection<string>();                                  // keys: e<entry id>, d<draft id>, t<task id>
+  const lp = useLongPress();
   const inputRef = useRef<HTMLInputElement>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
 
@@ -215,6 +218,10 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
   const erase = async () => {
     if (!editing) return;
     const e = editing;
+    if (e.kind !== "draft" && !(await confirmDialog({
+      title: e.kind === "entry" ? "Erase this line?" : "Erase this intention?",
+      body: e.kind === "entry" ? "Everything read from it (sets, meals, sleep…) goes too." : undefined, confirm: "Erase",
+    }))) return;
     const key = e.kind === "entry" ? `e${e.id}` : e.kind === "draft" ? `d${e.id}` : `t${e.id}`;
     setEditing(null);
     setErasing((s) => new Set(s).add(key));
@@ -225,6 +232,36 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
       else { await store.deleteTask(Number(e.id)); setPage((p) => p && { ...p, tasks: p.tasks.filter((x) => x.id !== e.id) }); onChanged?.(); }
     } catch (er) { setReply("⚠ " + (er as Error).message); }
     setErasing((s) => { const n = new Set(s); n.delete(key); return n; });
+  };
+
+  // ---------- select several, erase together ----------
+  useEffect(() => { sel.stop(); }, [day]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rowProps = (key: string) => {
+    const h = lp(() => { setEditing(null); if (sel.on) sel.toggle(key); else sel.start(key); });
+    return {
+      ...h,
+      // while selecting, a tap anywhere on the line ticks it (and doesn't open the editor or keep the intention)
+      onClickCapture: (ev: React.MouseEvent) => { h.onClickCapture(ev); if (ev.isPropagationStopped() || !sel.on) return; ev.preventDefault(); ev.stopPropagation(); sel.toggle(key); },
+    };
+  };
+  const eraseMany = async () => {
+    const keys = sel.picked([...tasks.map((t) => `t${t.id}`), ...lines.map((l) => l.key)]);
+    if (!keys.length) return;
+    const ent = keys.filter((k) => k[0] === "e").map((k) => Number(k.slice(1)));
+    const tsk = keys.filter((k) => k[0] === "t").map((k) => Number(k.slice(1)));
+    const drf = keys.filter((k) => k[0] === "d").map((k) => k.slice(1));
+    const what = [ent.length && plural(ent.length, "line"), drf.length && plural(drf.length, "pencil line"), tsk.length && plural(tsk.length, "intention")].filter(Boolean).join(", ");
+    if (!(await confirmDialog({ title: `Erase ${what}?`, body: ent.length ? "Everything read from those lines (sets, meals, sleep…) goes too." : undefined, confirm: "Erase" }))) return;
+    setErasing(new Set(keys));
+    await new Promise((r) => setTimeout(r, 650));
+    try {
+      if (drf.length) setDrafts((ds) => ds.filter((d) => !drf.includes(d.id)));
+      if (ent.length) await store.eraseEntry(ent);
+      if (tsk.length) await store.deleteTask(tsk);
+      if (ent.length || tsk.length) { await load(day); onChanged?.(); }
+    } catch (er) { setReply("⚠ " + (er as Error).message); }
+    setErasing(new Set());
+    sel.stop();
   };
 
   // ---------- keyboard + swipe ----------
@@ -246,6 +283,8 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
 
   const rule = RULES[dayOfYear(day) % RULES.length];
   const isToday = day === today;
+  // load today's gym sets to show on this page
+  useEffect(() => { if (gym && isToday) gym.load().then((d) => setTodaySets(d.today)).catch(() => {}); }, [gym, isToday]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const editorRow = (key: string) => editing && (
     <div key={key} className="dn-row !h-auto min-h-[var(--lh)] !grid-cols-[var(--margin)_minmax(0,1fr)] !items-center bg-[rgba(255,250,235,.55)] py-1.5">
@@ -268,6 +307,8 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
 
   return (
     <div className="dn-desk mx-auto max-w-[860px]">
+      {sel.on && <SelectBar count={sel.picked([...tasks.map((t) => `t${t.id}`), ...lines.map((l) => l.key)]).length} total={tasks.length + lines.length}
+        onAll={() => sel.all([...tasks.map((t) => `t${t.id}`), ...lines.map((l) => l.key)])} onCancel={sel.stop} onDelete={eraseMany} busy={erasing.size > 0} />}
       {/* ink roughening for the handwriting */}
       <svg width="0" height="0" className="absolute" aria-hidden>
         <filter id="dn-ink"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="3" /><feDisplacementMap in="SourceGraphic" scale="1.3" /></filter>
@@ -282,10 +323,9 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
           <input type="date" aria-label="Go to day" value={day} max={today} onChange={(e) => e.target.value && e.target.value <= today && turnTo(e.target.value, e.target.value > day ? "next" : "prev")}
             className="hidden rounded-xl border border-hairline bg-surface px-2 py-1.5 font-mono text-[12px] text-slate [color-scheme:dark] sm:block" />
         </div>
-        <label className="flex cursor-pointer items-center gap-2 font-mono text-[11px] text-slate" title="When on, each line turns to ink (is saved) as soon as you finish it">
-          <input type="checkbox" checked={autoInk} onChange={(e) => { setAutoInk(e.target.checked); setPref("ryuk.page.autoink", e.target.checked); }} className="accent-[#C84B31]" />
-          Ink as I write
-        </label>
+        <div className="flex items-center gap-3">
+          <SelectButton on={sel.on} onClick={() => { setEditing(null); if (sel.on) sel.stop(); else sel.start(); }} />
+        </div>
       </div>
 
       <div className="dn-turn" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
@@ -316,15 +356,15 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
             </div>
           </header>
 
-          {/* intentions */}
-          <div className="dn-label">Intentions {tasks.length ? `· ${kept} of ${tasks.length} kept` : "· write [] before a line"}</div>
+          {/* tasks */}
+          <div className="dn-label">Tasks {tasks.length ? `· ${kept} of ${tasks.length} done` : "· start a line with [] to add one"}</div>
           {tasks.map((t) => {
             if (editing?.kind === "task" && editing.id === t.id) return editorRow(`t${t.id}`);
             const done = keptHere(t);
             const later = !!t.done_at && !done;                               // kept on a later page
             return (
-              <div key={`t${t.id}`} className={`dn-row group ${erasing.has(`t${t.id}`) ? "dn-erase" : ""}`}>
-                <div className="dn-time">{done ? hhmm(Date.parse(t.done_at!)) : ""}</div>
+              <div key={`t${t.id}`} {...rowProps(`t${t.id}`)} className={`dn-row group select-none [-webkit-touch-callout:none] ${erasing.has(`t${t.id}`) ? "dn-erase" : ""} ${sel.has(`t${t.id}`) ? "dn-picked" : ""}`}>
+                <div className="dn-time">{sel.on ? <Tick on={sel.has(`t${t.id}`)} className="ml-auto mb-[10px]" /> : done ? hhmm(Date.parse(t.done_at!)) : ""}</div>
                 <div className="relative flex min-w-0 items-end">
                   <button onClick={() => toggleTask(t)} disabled={later} aria-label={done ? "Mark not done" : "Mark done"}
                     title={later ? `Kept on ${shortDate(keptOn(t)!)}` : undefined} className="mb-[9px] ml-3 shrink-0 disabled:opacity-40"><HandBox done={done} /></button>
@@ -342,8 +382,8 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
             );
           })}
 
-          {/* what was written */}
-          <div className="dn-label">Written</div>
+          {/* log */}
+          <div className="dn-label">Log</div>
           {!page && <div className="dn-row"><div /><div className="dn-hand dn-graphite animate-pulse">turning the page…</div><div /></div>}
           {page && !lines.length && <div className="dn-row"><div /><div className="dn-hand text-[rgba(60,50,40,.35)]">{isToday ? "nothing written yet" : "this page was left blank"}</div><div /></div>}
           {lines.map((l) => {
@@ -352,8 +392,8 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
             const isFresh = fresh.has(l.key);
             const parsed = l.entry?.parsed ?? [];
             return (
-              <div key={l.key} className={`dn-row group ${erasing.has(l.key) ? "dn-erase" : ""}`}>
-                <div className={`dn-time ${l.draft ? "!text-[rgba(90,80,70,.6)]" : ""}`}>{hhmm(l.at)}</div>
+              <div key={l.key} {...rowProps(l.key)} className={`dn-row group select-none [-webkit-touch-callout:none] ${erasing.has(l.key) ? "dn-erase" : ""} ${sel.has(l.key) ? "dn-picked" : ""}`}>
+                <div className={`dn-time ${l.draft ? "!text-[rgba(90,80,70,.6)]" : ""}`}>{sel.on ? <Tick on={sel.has(l.key)} className="ml-auto mb-[10px]" /> : hhmm(l.at)}</div>
                 <button className="relative min-w-0 text-left" title={parsed.map((p) => `${TABLE_LABEL[p.table] ?? p.table}: ${p.summary}`).join("\n") || (l.draft ? "in pencil: not saved yet" : "")}
                   onClick={() => (l.entry ? openEdit("entry", l.entry.id, l.text, l.at) : l.draft && openEdit("draft", l.draft.id, l.text, l.at))}>
                   <span className={`dn-hand block ${l.draft ? (inking.has(l.key) ? "dn-inking" : "dn-graphite") : "dn-ink"} ${isFresh ? "dn-write" : ""}`}
@@ -374,6 +414,22 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
               </div>
             );
           })}
+
+          {/* workout summary today — just a single summary line, details are in Health */}
+          {isToday && todaySets.length > 0 && (() => {
+            const exCount = new Set(todaySets.map((s) => s.exercise)).size;
+            return (
+              <div className="dn-row">
+                <div className="dn-time">
+                  <span className="text-[rgba(90,80,70,.55)]"><Dumbbell size={11} /></span>
+                </div>
+                <div className="dn-hand dn-ink !p-0 leading-relaxed text-[rgba(60,50,40,.8)]">
+                  Workout · {todaySets.length} set{todaySets.length !== 1 ? "s" : ""} across {exCount} exercise{exCount !== 1 ? "s" : ""}
+                </div>
+                <div />
+              </div>
+            );
+          })()}
 
           {/* the next line */}
           <div className="dn-row">
@@ -400,16 +456,18 @@ export function DeathPage({ store, onChanged, onApple, write = 0 }: { store: Sto
       </div>
       </div>
 
-      {/* write in ink */}
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <p className="font-mono text-[10.5px] leading-relaxed text-slate-dim">
-          Enter writes a line in pencil · Ctrl/⌘+Enter or the button writes it in ink · tap a line to fix it · swipe or ← → to turn pages
-        </p>
-        <button onClick={() => writeInk()} disabled={busy || !pencilCount}
-          className="btn !border-apple/60 !bg-apple/10 !px-4 !py-2.5 text-[14px] disabled:opacity-35">
-          <PenLine size={15} className="text-apple" />{busy ? "Inking…" : `Write ${pencilCount || ""} in ink`}
-        </button>
-      </div>
+      {/* save unsaved drafts */}
+      {pencilCount > 0 && (
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+          <p className="font-mono text-[10.5px] leading-relaxed text-slate-dim">
+            {pencilCount} unsaved line{pencilCount !== 1 ? "s" : ""} · Enter logs instantly · Ctrl/⌘+Enter saves all · tap a line to edit · swipe to turn pages
+          </p>
+          <button onClick={() => writeInk()} disabled={busy}
+            className="btn !border-apple/60 !bg-apple/10 !px-4 !py-2.5 text-[14px] disabled:opacity-35">
+            <PenLine size={15} className="text-apple" />{busy ? "Saving…" : `Save ${pencilCount} line${pencilCount !== 1 ? "s" : ""}`}
+          </button>
+        </div>
+      )}
       {err && <p className="mt-3 font-mono text-[12px] text-apple">⚠ {err}</p>}
       {reply && (
         <ul className="card mt-4 px-5 py-4 font-mono text-[12px] leading-relaxed text-ink" aria-live="polite">
